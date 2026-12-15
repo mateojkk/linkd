@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install (workspaces)
+        run: npm install --no-audit --no-fund
+      - name: Core tests
+        run: npm test
+      - name: Syntax-check x402 server demo
+        run: node --check apps/api-x402/server.js && node --check apps/api-x402/client-demo.js
+      - name: Build web app
+        run: npm run build --workspace=@linkd/web

@@ -1,0 +1,19 @@
+{
+  "name": "linkd",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Linkd: payment links for people and AI agents, on Stellar. Non-custodial, on-chain verified.",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "node --test packages/linkd-core/test/*.test.js apps/api-x402/test/*.test.js",
+    "demo": "node demo/testnet-demo.mjs",
+    "demo:delegation": "node demo/delegation-demo.mjs"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@stellar/stellar-sdk": "^13.1.0"
+  }
+}

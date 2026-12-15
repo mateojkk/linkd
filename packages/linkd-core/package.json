@@ -1,0 +1,18 @@
+{
+  "name": "@linkd/core",
+  "version": "1.0.0",
+  "description": "Linkd core: payment-link model, integer-stroop amounts, lifecycle rules, and on-chain payment-status derivation. Pure logic, no network, no env access.",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "private": true,
+  "license": "MIT",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md",
+    "package.json"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

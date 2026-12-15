@@ -1,0 +1,23 @@
+{
+  "name": "@linkd/api-x402",
+  "version": "1.0.0",
+  "description": "Linkd agent payment server: creating a link registers an x402-protected resource at that link's exact amount and recipient (Stellar testnet).",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "demo": "node client-demo.js",
+    "setup": "node setup.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@linkd/core": "*",
+    "@stellar/stellar-sdk": "^13.1.0",
+    "@x402/core": "^2.0.0",
+    "@x402/express": "^2.0.0",
+    "@x402/fetch": "^2.0.0",
+    "@x402/stellar": "^2.0.0",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2"
+  }
+}
