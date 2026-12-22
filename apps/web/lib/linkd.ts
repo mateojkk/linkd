@@ -51,6 +51,11 @@ export const TESTNET_USDC_CONTRACT =
 export const TESTNET_NATIVE_CONTRACT =
   "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 
+/** LinkdAgentAllowance v3 contract emitting on-chain LinkPaid(payment_id) events. */
+export const TESTNET_ALLOWANCE_CONTRACT =
+  process.env.NEXT_PUBLIC_ALLOWANCE_CONTRACT_ID ||
+  "CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ";
+
 const HORIZON_URL =
   process.env.NEXT_PUBLIC_STELLAR_HORIZON || "https://horizon-testnet.stellar.org";
 
@@ -435,6 +440,63 @@ export async function fetchLinkPayments(
     });
   } catch {
     // Non-fatal: keep classic Horizon records when SAC lookup is unavailable.
+  }
+
+  // 3. On-chain LinkPaid events emitted by LinkdAgentAllowance (covers
+  //    delegated agent settlements and pay_direct without relying on memos).
+  try {
+    const latest = await sorobanRpc.getLatestLedger();
+    let startLedger = Math.max(1, latest.sequence - 17280);
+    try {
+      const health = await sorobanRpc.getHealth();
+      if ("oldestLedger" in health && typeof health.oldestLedger === "number" && health.oldestLedger > 0) {
+        startLedger = Math.max(health.oldestLedger, latest.sequence - 120_960);
+      }
+    } catch {
+      // Fallback to ~24h window.
+    }
+    const eventRes = await sorobanRpc.getEvents({
+      startLedger,
+      filters: [
+        {
+          type: "contract",
+          contractIds: [TESTNET_ALLOWANCE_CONTRACT],
+          topics: [["*", nativeToScVal(link.paymentId, { type: "string" }).toXDR("base64"), "*"]],
+        },
+        {
+          type: "contract",
+          contractIds: [TESTNET_ALLOWANCE_CONTRACT],
+          topics: [["*", nativeToScVal(link.paymentId, { type: "string" }).toXDR("base64")]],
+        },
+      ],
+      limit: 50,
+    });
+    for (const ev of eventRes.events || []) {
+      if (seenHashes.has(ev.txHash)) continue;
+      let val: Record<string, unknown> | null = null;
+      try {
+        val = scValToNative(ev.value) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if (!val || typeof val !== "object") continue;
+      const to = typeof val.recipient === "string" ? val.recipient : "";
+      const amt = extractTransferAmount(val.amount);
+      if (to !== link.recipient || !amt || amt <= 0n) continue;
+      seenHashes.add(ev.txHash);
+      records.push({
+        memo: link.paymentId,
+        to,
+        assetCode: link.assetCode,
+        assetIssuer: link.assetIssuer || (link.assetCode === "USDC" ? TESTNET_USDC_ISSUER : ""),
+        amountStroops: amt,
+        txHash: ev.txHash,
+        createdAt: Math.floor(new Date(ev.ledgerClosedAt).getTime() / 1000) || 0,
+        successful: true,
+      });
+    }
+  } catch {
+    // Non-fatal: keep Horizon and SAC records.
   }
 
   return records;

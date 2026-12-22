@@ -149,7 +149,7 @@ npm run dev          # http://localhost:3000
 | Area | Status |
 |---|---|
 | `@linkd/core` (link model, bigint stroops, lifecycle, derivation) | **Real**, unit-tested offline (`npm test`) |
-| `contracts/agent-allowance` (Soroban delegated spending policy) | **Real & deployed on Stellar testnet** (`CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX`), unit-tested (`cargo test`, 5/5) and live-verified (`npm run demo:delegation`) |
+| `contracts/agent-allowance` (Soroban delegated spending policy + `pay_direct`) | **Real & deployed on Stellar testnet** (`CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ`), unit-tested (`cargo test`, 6/6) and live-verified (`npm run demo:delegation`) |
 | Testnet Horizon derivation demo (Tier 2) | **Real on Stellar testnet**, verified via Horizon; uses self-issued `LINKUSD` unless `ASSET_ISSUER` is set |
 | `apps/api-x402` (x402 server, lifecycle guards, on-chain tx check) | **Real**, offline lifecycle suite in `npm test`; live OpenZeppelin facilitator settlement requires operator `OZ_API_KEY` + Circle testnet USDC (Tier 3) |
 | `apps/web` (sidebar workspace, dark mode, create/pay, profile, settings) | **Real** Next.js 15 app (native WebAuthn Passkey Smart Accounts via `smart-account-kit` + zero-secret testnet fee-sponsoring relayer; labelled preview mode fallback; collapsible developer testnet signer fallback on `/pay/[id]`) |
@@ -167,11 +167,11 @@ npm run dev          # http://localhost:3000
 
 ## On-chain evidence (Stellar Testnet)
 
-### 1. Deployed Soroban Contract: `LinkdAgentAllowance` (Hardened v2, 2026-12-22)
-- **Contract ID:** `CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX`
-- **Stellar Lab:** https://lab.stellar.org/r/testnet/contract/CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX
-- **WASM Upload TX:** https://stellar.expert/explorer/testnet/tx/48228bf60013c582d9790fc7c3422e528285d636fbb680a863401b5b3fa5f100
-- **Contract Deploy TX:** https://stellar.expert/explorer/testnet/tx/0dfddb5156c9348051279dc5bf6b34c8701e4adaeaf787b41a875b255e231709
+### 1. Deployed Soroban Contract: `LinkdAgentAllowance` (v3 with `pay_direct`, 2026-12-22)
+- **Contract ID:** `CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ`
+- **Stellar Lab:** https://lab.stellar.org/r/testnet/contract/CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ
+- **WASM Upload TX:** https://stellar.expert/explorer/testnet/tx/995440f883944b162706b24b1825e3e389c1bc8ccef2b730555de7e7a3429619
+- **Contract Deploy TX:** https://stellar.expert/explorer/testnet/tx/45ede6895cca0076aedc6f69798e8a7a6e97cbfb7f49921a04941c94417fc22e
 
 ### 2. Live Delegated Agent Spending Run (`npm run demo:delegation`, 2026-12-22)
 - **SEP-41 `approve` (25 units, non-custodial):** https://stellar.expert/explorer/testnet/tx/8c17cdb9f32397d672c1e354892e28a91abe99a8b89536080101d572e29c7842

@@ -6,7 +6,7 @@
 // Soroban contract account (C...). Transactions are fee-sponsored via our
 // same-origin relayer route (/api/smart-account/relay).
 
-import { Networks } from "@stellar/stellar-sdk";
+import { Address, Networks, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
 import { parseTokenAmount } from "@linkd/core";
 import { IndexedDBStorage, SmartAccountKit } from "smart-account-kit";
 
@@ -55,6 +55,11 @@ export const ED25519_VERIFIER_ADDRESS =
 export const SPENDING_LIMIT_POLICY_ADDRESS =
   "CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5";
 
+// LinkdAgentAllowance v3 contract on Stellar Testnet (includes pay_direct).
+export const ALLOWANCE_CONTRACT_ID =
+  process.env.NEXT_PUBLIC_ALLOWANCE_CONTRACT_ID ||
+  "CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ";
+
 // Stellar Asset Contract (SAC) addresses on testnet.
 export const NATIVE_TOKEN_CONTRACT =
   "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -98,19 +103,19 @@ export function getSmartAccountKit(): SmartAccountKit {
 
 /**
  * Pay a Linkd payment request from the connected Passkey Smart Account.
- * Passes the indexed paymentId via a short-lived same-origin cookie so the
- * fee-sponsoring relayer attaches Memo.text(paymentId) to the transaction.
+ * Validates exact 7-decimal BigInt stroops first. Passes `paymentId` via a
+ * serialized same-origin cookie for the built-in testnet sponsor memo.
  */
 export async function payLinkWithSmartAccount(params: {
   recipient: string;
   amount: string;
   tokenContract: string;
   paymentId: string;
+  singleUse?: boolean;
 }): Promise<{ hash: string }> {
   if (!PAYMENT_ID_RE.test(params.paymentId)) {
     throw new Error(`Invalid paymentId: ${params.paymentId}`);
   }
-  // Enforce exact 7-decimal stroop precision before converting to kit.transfer number arg.
   const exactStroops = parseTokenAmount(params.amount);
   if (exactStroops <= 0n) {
     throw new Error(`Invalid payment amount: ${params.amount}`);
@@ -131,8 +136,6 @@ export async function payLinkWithSmartAccount(params: {
 
   const secureAttr = window.location.protocol === "https:" ? "; Secure" : "";
 
-  // Serialize cookie-scoped memo relay calls inside this tab so overlapping
-  // invocations cannot overwrite each other's paymentId memo.
   const run = async (): Promise<{ hash: string }> => {
     document.cookie = `linkd_tx_memo=${encodeURIComponent(params.paymentId)}; path=/api/smart-account/relay; max-age=60; SameSite=Strict${secureAttr}`;
     try {
@@ -156,4 +159,103 @@ export async function payLinkWithSmartAccount(params: {
   const next = memoCookieQueue.catch(() => undefined).then(run);
   memoCookieQueue = next.catch(() => undefined);
   return next;
+}
+
+/**
+ * Grant a non-custodial delegated spending allowance to an AI agent on the
+ * deployed LinkdAgentAllowance contract (signed with the user's Passkey).
+ *
+ * Step 1: approves LinkdAgentAllowance on the SEP-41 token up to `maxTotal`.
+ * Step 2: records the policy (maxTotal, maxPerTx, expiresAt, recipientFilter,
+ *         singleUseOnly) on-chain.
+ */
+export async function grantAgentAllowance(params: {
+  agent: string;
+  maxTotal: string;
+  maxPerTx: string;
+  expiresAt?: number | null;
+  recipientFilter?: string | null;
+  singleUseOnly?: boolean;
+  tokenContract?: string;
+}): Promise<{ approveTxHash: string; grantTxHash: string }> {
+  const kit = getSmartAccountKit();
+  if (!kit.isConnected || !kit.contractId) {
+    throw new Error("No passkey Smart Account connected. Sign in with your passkey first.");
+  }
+
+  const payer = kit.contractId;
+  const tokenContract = params.tokenContract || USDC_TOKEN_CONTRACT;
+  const maxTotalStroops = parseTokenAmount(params.maxTotal);
+  const maxPerTxStroops = parseTokenAmount(params.maxPerTx);
+  if (maxTotalStroops <= 0n || maxPerTxStroops <= 0n || maxPerTxStroops > maxTotalStroops) {
+    throw new Error("Invalid spending caps: maxPerTx must be positive and <= maxTotal.");
+  }
+
+  const server = new rpc.Server(STELLAR_RPC_URL);
+  const latest = await server.getLatestLedger();
+  const liveUntilLedger = latest.sequence + 518_400; // ~30 days
+
+  const approveRes = await kit.executeAndSubmit(tokenContract, "approve", [
+    new Address(payer).toScVal(),
+    new Address(ALLOWANCE_CONTRACT_ID).toScVal(),
+    nativeToScVal(maxTotalStroops, { type: "i128" }),
+    nativeToScVal(liveUntilLedger, { type: "u32" }),
+  ]);
+  if (!approveRes.success) {
+    throw new Error(approveRes.error?.message || "Token approve() failed.");
+  }
+  if (!approveRes.hash) {
+    throw new Error("Token approve() submitted without a transaction hash.");
+  }
+
+  const expiresAtBig = BigInt(params.expiresAt ?? 0);
+  const filterVal = params.recipientFilter
+    ? new Address(params.recipientFilter).toScVal()
+    : xdr.ScVal.scvVoid();
+
+  const grantRes = await kit.executeAndSubmit(ALLOWANCE_CONTRACT_ID, "grant_allowance", [
+    new Address(payer).toScVal(),
+    new Address(params.agent).toScVal(),
+    new Address(tokenContract).toScVal(),
+    nativeToScVal(maxTotalStroops, { type: "i128" }),
+    nativeToScVal(maxPerTxStroops, { type: "i128" }),
+    nativeToScVal(expiresAtBig, { type: "u64" }),
+    filterVal,
+    nativeToScVal(params.singleUseOnly !== false, { type: "bool" }),
+  ]);
+  if (!grantRes.success) {
+    throw new Error(grantRes.error?.message || "grant_allowance() failed.");
+  }
+  if (!grantRes.hash) {
+    throw new Error("grant_allowance() submitted without a transaction hash.");
+  }
+
+  return { approveTxHash: approveRes.hash, grantTxHash: grantRes.hash };
+}
+
+/**
+ * Immediately revoke an AI agent's delegated spending allowance on-chain.
+ */
+export async function revokeAgentAllowance(params: {
+  agent: string;
+  tokenContract?: string;
+}): Promise<{ hash: string }> {
+  const kit = getSmartAccountKit();
+  if (!kit.isConnected || !kit.contractId) {
+    throw new Error("No passkey Smart Account connected. Sign in with your passkey first.");
+  }
+
+  const tokenContract = params.tokenContract || USDC_TOKEN_CONTRACT;
+  const res = await kit.executeAndSubmit(ALLOWANCE_CONTRACT_ID, "revoke_allowance", [
+    new Address(kit.contractId).toScVal(),
+    new Address(params.agent).toScVal(),
+    new Address(tokenContract).toScVal(),
+  ]);
+  if (!res.success) {
+    throw new Error(res.error?.message || "revoke_allowance() failed.");
+  }
+  if (!res.hash) {
+    throw new Error("revoke_allowance() submitted without a transaction hash.");
+  }
+  return { hash: res.hash };
 }

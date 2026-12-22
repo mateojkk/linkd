@@ -226,7 +226,7 @@ curl -X POST ${cleanApi}/links \\
               </div>
               <a
                 className="btn secondary xs-btn"
-                href="https://lab.stellar.org/r/testnet/contract/CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX"
+                href="https://lab.stellar.org/r/testnet/contract/CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ"
                 target="_blank"
                 rel="noreferrer"
               >
@@ -239,7 +239,7 @@ curl -X POST ${cleanApi}/links \\
                 <span className="receipt-k">Contract ID</span>
                 <span className="receipt-v">
                   <span className="mono receipt-val-text">
-                    CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX
+                    CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ
                   </span>
                 </span>
               </div>

@@ -236,6 +236,54 @@ impl LinkdAgentAllowance {
         Ok(remaining)
     }
 
+    /// Direct non-custodial payment signed by the payer (no prior approve() needed).
+    /// Emits `LinkPaid` with `payment_id` directly on-chain so payment verification
+    /// never depends on classic Horizon memos or relayer envelope metadata.
+    pub fn pay_direct(
+        env: Env,
+        payer: Address,
+        token: Address,
+        recipient: Address,
+        amount: i128,
+        payment_id: String,
+        single_use: bool,
+    ) -> Result<(), Error> {
+        payer.require_auth();
+
+        if amount <= 0 {
+            return Err(Error::InvalidAmount);
+        }
+
+        if single_use {
+            let link_key = DataKey::LinkPaid(recipient.clone(), token.clone(), payment_id.clone());
+            if env.storage().persistent().has(&link_key) {
+                return Err(Error::DuplicateLinkPayment);
+            }
+            env.storage().persistent().set(&link_key, &true);
+            env.storage().persistent().extend_ttl(
+                &link_key,
+                PERSISTENT_TTL_THRESHOLD,
+                PERSISTENT_TTL_EXTEND_TO,
+            );
+        }
+
+        let token_client = token::Client::new(&env, &token);
+        token_client.transfer(&payer, &recipient, &amount);
+
+        LinkPaid {
+            payment_id,
+            payer: payer.clone(),
+            agent: payer,
+            recipient,
+            token,
+            amount,
+            remaining: 0,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
     /// Payer revokes an agent's spending delegation immediately.
     pub fn revoke_allowance(
         env: Env,
@@ -534,5 +582,27 @@ mod test {
             &false,
         );
         assert_eq!(replay, Err(Ok(Error::DuplicateLinkPayment)));
+    }
+
+    #[test]
+    fn direct_payer_settles_link_and_enforces_single_use() {
+        let (env, client, _cid, payer, _agent, recipient, token_addr) = setup();
+        let token = TokenClient::new(&env, &token_addr);
+
+        let pid = String::from_str(&env, "ld_dddd1111eeee2222");
+        client.pay_direct(&payer, &token_addr, &recipient, &(12 * STROOPS), &pid, &true);
+        assert_eq!(token.balance(&payer), 88 * STROOPS);
+        assert_eq!(token.balance(&recipient), 12 * STROOPS);
+        assert!(client.is_link_paid(&recipient, &token_addr, &pid));
+
+        let dup = client.try_pay_direct(
+            &payer,
+            &token_addr,
+            &recipient,
+            &(12 * STROOPS),
+            &pid,
+            &true,
+        );
+        assert_eq!(dup, Err(Ok(Error::DuplicateLinkPayment)));
     }
 }

@@ -2,6 +2,7 @@ import dns from "node:dns";
 import net from "node:net";
 import { NextResponse } from "next/server";
 import {
+  Account,
   BASE_FEE,
   Keypair,
   Memo,
@@ -13,6 +14,7 @@ import {
 } from "@stellar/stellar-sdk";
 import {
   DEFAULT_ACCEPTED_WASM_HASHES,
+  DEFAULT_ALLOWANCE_CONTRACT_ID,
   DEFAULT_ALLOWED_TOKEN_CONTRACTS,
   MAX_SPONSORED_RESOURCE_FEE,
   checkRelayRateLimit,
@@ -269,6 +271,9 @@ export async function POST(request: Request) {
   const fnCheck = validateRelayHostFunction(body.func!, authList, {
     acceptedWasmHashes: getAcceptedWasmHashes(),
     allowedTokenContracts: getAllowedTokenContracts(),
+    allowanceContractId:
+      process.env.NEXT_PUBLIC_ALLOWANCE_CONTRACT_ID?.trim() ||
+      DEFAULT_ALLOWANCE_CONTRACT_ID,
   });
   if (!fnCheck.ok) {
     return clearMemoCookie(
@@ -390,15 +395,19 @@ export async function POST(request: Request) {
   return serializeSponsor(async () => {
     try {
       const account = await ensureSponsorAccount(server, sponsor);
+      const baseSequence = account.sequenceNumber();
       const hostFunction = xdr.HostFunction.fromXDR(body.func!, "base64");
       const authEntries = authList.map((a) =>
         xdr.SorobanAuthorizationEntry.fromXDR(a, "base64")
       );
 
-      const simBuilder = new TransactionBuilder(account, {
-        fee: "100000",
-        networkPassphrase,
-      }).addOperation(
+      const simBuilder = new TransactionBuilder(
+        new Account(sponsor.publicKey(), baseSequence),
+        {
+          fee: "100000",
+          networkPassphrase,
+        }
+      ).addOperation(
         Operation.invokeHostFunction({
           func: hostFunction,
           auth: authEntries,
@@ -439,10 +448,13 @@ export async function POST(request: Request) {
       }
 
       const totalFee = (BigInt(BASE_FEE) + minResourceFee + 100_000n).toString();
-      const finalBuilder = new TransactionBuilder(account, {
-        fee: totalFee,
-        networkPassphrase,
-      })
+      const finalBuilder = new TransactionBuilder(
+        new Account(sponsor.publicKey(), baseSequence),
+        {
+          fee: totalFee,
+          networkPassphrase,
+        }
+      )
         .addOperation(
           Operation.invokeHostFunction({
             func: hostFunction,

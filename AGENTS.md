@@ -208,13 +208,13 @@ Hard engineering rules (see [`rules.md`](./rules.md) for the full list):
 - [x] Wire web `/app` create-link flow and `/app/agents` live probe
       cleanly with `apps/api-x402` when configured, keeping stateless
       fallback intact
-- [x] **Phase 2 (differentiator):** built, unit-tested (5/5), and deployed
-      hardened non-custodial Soroban `LinkdAgentAllowance` contract on Stellar
-      testnet (`CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX`)
+- [x] **Phase 2 (differentiator):** built, unit-tested (6/6), and deployed
+      hardened non-custodial Soroban `LinkdAgentAllowance` v3 contract on
+      Stellar testnet (`CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ`)
       with scoped `(recipient, token, payment_id)` replay keys, payer-enforced
-      `single_use_only`, and live testnet verification (`npm run demo:delegation`)
-      proving capped settlement plus on-chain over-cap (`#7`) and replay (`#10`)
-      rejections
+      `single_use_only`, `pay_direct` router emitting `LinkPaid` on-chain,
+      Soroban delegation read routes, persistent metadata store, and zero-secret
+      Circle Testnet USDC faucet (`POST /api/testnet/faucet`)
 - [ ] Optional: verify Tier 3 live OpenZeppelin facilitator x402 run
       with operator `OZ_API_KEY` + Circle testnet USDC and record tx hash
 - [ ] Optional demo video recorded before Dec 29 submission

@@ -33,7 +33,7 @@ Welcome to **Linkd** (payment links for people and AI agents on Stellar), built 
   - `/app/profile`: Rounded-square `@winkfold/avatars` (`Alan Turing`, `doodles`, `squircle`), display name, bio, settlement contract ID.
   - `/app/settings`: Light/Dark/System theme selector, default link expiry/single-use settings, local history export/clear, and Sign out.
   - `/pay/[id]`: Stateless checkout page with Passkey Pay, partial-payment progress bar, collapsible developer testnet signer, and Stellar Expert receipt links.
-- **Deployed Smart Contract (Hardened v2, 2026-12-22):** `LinkdAgentAllowance` on Stellar testnet: `CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX` ([Stellar Lab](https://lab.stellar.org/r/testnet/contract/CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX)).
+- **Deployed Smart Contract (v3 with `pay_direct`, 2026-12-22):** `LinkdAgentAllowance` on Stellar testnet: `CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ` ([Stellar Lab](https://lab.stellar.org/r/testnet/contract/CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ)).
 
 ## Quick Setup (5 minutes)
 
@@ -60,7 +60,7 @@ Circle's external testnet faucet (`faucet.circle.com`) rejects `C...` Smart Acco
 
 ### Task 2 (Priority 2, Caveat #3): AI Agent Delegation UI on `/app/agents`
 
-The hardened `LinkdAgentAllowance` contract (`CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX`) is live on testnet, but `/app/agents` only displays its contract ID right now. Mateo will expose the backend read routes (`GET /delegations/:payer/:agent`) and client helpers (`grantAgentAllowance`, `revokeAgentAllowance`). Your UI part:
+The hardened `LinkdAgentAllowance` contract (`CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ`) is live on testnet, and Mateo has already built the backend read routes (`GET /delegations/:payer/:agent`, `GET /delegations/links/:recipient/:paymentId`) and client helpers (`grantAgentAllowance`, `revokeAgentAllowance` in `apps/web/lib/smart-account.ts`, `fetchDelegation` in `apps/web/lib/agent-api.ts`). Your UI part:
 
 1. Create `apps/web/components/AgentAllowancePanel.tsx` and mount it inside `apps/web/app/(app)/app/agents/page.tsx`.
 2. Build an **"Authorize AI Agent"** form with:
@@ -75,7 +75,7 @@ The hardened `LinkdAgentAllowance` contract (`CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNC
 
 ### Task 3 (Priority 3, Caveat #4): Short-Link Copy/Share & Cross-Device Links Sync
 
-Today links are saved in `localStorage` and use long `/pay/ld_...#<base64>` URLs. Mateo is adding a lightweight metadata-only API (link parameters only, never payment status). Your UI part:
+Mateo has already added the backend metadata store (`apps/api-x402/store.js`), same-origin proxy (`GET /api/links/[id]`), and client helpers (`fetchLinkMetadata`, `fetchRecipientLinks` in `apps/web/lib/agent-api.ts`). Your UI part:
 
 1. In `apps/web/components/CreateLink.tsx`: when link registration returns a short URL (`/pay/ld_...`), display and copy the clean short URL (and use it in QR / WhatsApp / X / Email share actions). Fall back automatically to the stateless `#<base64>` URL when the metadata API is offline.
 2. In `apps/web/components/MyLinks.tsx`: merge backend `GET /links?recipient=<walletAddress>` link parameters with local browser links (deduped by `paymentId`) so users see their links across devices. Always derive payment status live from Stellar.

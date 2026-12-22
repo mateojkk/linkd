@@ -5,10 +5,42 @@ export interface AgentLinkRegistration {
   payUrl: string;
 }
 
+export interface AgentLinkMetadata {
+  id: string;
+  paymentId: string;
+  recipient: string;
+  assetCode: string;
+  assetIssuer: string | null;
+  amount: string;
+  description: string;
+  expiresAt: number | null;
+  singleUse: boolean;
+  agentResourceUrl?: string;
+}
+
 export interface AgentProbeResult {
   status: number;
   statusText: string;
   body: unknown;
+}
+
+export interface DelegationInfo {
+  exists: boolean;
+  payer: string;
+  agent: string;
+  token: string;
+  maxTotal?: string;
+  maxTotalStroops?: string;
+  maxPerTx?: string;
+  maxPerTxStroops?: string;
+  spent?: string;
+  spentStroops?: string;
+  remaining?: string;
+  remainingStroops?: string;
+  expiresAt?: number;
+  recipientFilter?: string | null;
+  singleUseOnly?: boolean;
+  revoked?: boolean;
 }
 
 export function getConfiguredAgentApiUrl(): string | null {
@@ -45,6 +77,72 @@ export async function registerAgentLink(
       agentResourceUrl: data.agentResourceUrl,
       payUrl: data.payUrl || `/pay/${data.id}`,
     };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchLinkMetadata(
+  apiUrl: string | null,
+  linkId: string
+): Promise<AgentLinkMetadata | null> {
+  const target = apiUrl
+    ? `${apiUrl.replace(/\/+$/, "")}/links/${encodeURIComponent(linkId)}`
+    : `/api/links/${encodeURIComponent(linkId)}`;
+  try {
+    const res = await fetch(target, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<AgentLinkMetadata>;
+    if (!data.paymentId || !data.recipient || !data.amount) return null;
+    return {
+      id: data.id || data.paymentId,
+      paymentId: data.paymentId,
+      recipient: data.recipient,
+      assetCode: data.assetCode || "USDC",
+      assetIssuer: data.assetIssuer ?? null,
+      amount: data.amount,
+      description: data.description || "",
+      expiresAt: typeof data.expiresAt === "number" ? data.expiresAt : null,
+      singleUse: Boolean(data.singleUse),
+      agentResourceUrl: data.agentResourceUrl,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchRecipientLinks(
+  apiUrl: string,
+  recipient: string
+): Promise<AgentLinkMetadata[]> {
+  const base = apiUrl.replace(/\/+$/, "");
+  try {
+    const res = await fetch(`${base}/links?recipient=${encodeURIComponent(recipient)}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { links?: AgentLinkMetadata[] };
+    return Array.isArray(data.links) ? data.links : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchDelegation(
+  apiUrl: string,
+  payer: string,
+  agent: string,
+  tokenContract?: string
+): Promise<DelegationInfo | null> {
+  const base = apiUrl.replace(/\/+$/, "");
+  const query = tokenContract ? `?token=${encodeURIComponent(tokenContract)}` : "";
+  try {
+    const res = await fetch(
+      `${base}/delegations/${encodeURIComponent(payer)}/${encodeURIComponent(agent)}${query}`,
+      { signal: AbortSignal.timeout(6000) }
+    );
+    if (!res.ok) return null;
+    return (await res.json()) as DelegationInfo;
   } catch {
     return null;
   }

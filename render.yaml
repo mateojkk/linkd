@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: linkd-api-x402
+    runtime: docker
+    dockerfilePath: ./apps/api-x402/Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: STELLAR_NETWORK
+        value: stellar:testnet
+      - key: STELLAR_HORIZON
+        value: https://horizon-testnet.stellar.org
+      - key: STELLAR_RPC_URL
+        value: https://soroban-testnet.stellar.org
+      - key: FACILITATOR_URL
+        value: https://channels.openzeppelin.com/x402/testnet
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: OZ_API_KEY
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false

@@ -7,3 +7,5 @@ dist/
 *.log
 .DS_Store
 target/
+.linkd-data.json
+.linkd-data.json.tmp

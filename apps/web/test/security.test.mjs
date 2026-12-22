@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import {
   DEFAULT_ACCEPTED_WASM_HASHES,
+  DEFAULT_ALLOWANCE_CONTRACT_ID,
   DEFAULT_ALLOWED_TOKEN_CONTRACTS,
   checkRelayRateLimit,
   validateRelayHostFunction,
@@ -131,6 +132,54 @@ describe("relay-policy", () => {
       })
     ).toXDR("base64");
     assert.equal(validateRelayHostFunction(badFn, [DUMMY_AUTH]).ok, false);
+
+    // Scoped approve() allowed ONLY when spender === allowanceContractId
+    const okApprove = xdr.HostFunction.hostFunctionTypeInvokeContract(
+      new xdr.InvokeContractArgs({
+        contractAddress: new Address(DEFAULT_ALLOWED_TOKEN_CONTRACTS[0]).toScAddress(),
+        functionName: "approve",
+        args: [
+          new Address(from).toScVal(),
+          new Address(DEFAULT_ALLOWANCE_CONTRACT_ID).toScVal(),
+          nativeToScVal(10_000_000n, { type: "i128" }),
+          nativeToScVal(1000, { type: "u32" }),
+        ],
+      })
+    ).toXDR("base64");
+    const okApproveRes = validateRelayHostFunction(okApprove, [DUMMY_AUTH]);
+    assert.equal(okApproveRes.ok, true);
+    assert.equal(okApproveRes.kind, "approve");
+
+    // approve() for arbitrary spender rejected
+    const badApproveSpender = xdr.HostFunction.hostFunctionTypeInvokeContract(
+      new xdr.InvokeContractArgs({
+        contractAddress: new Address(DEFAULT_ALLOWED_TOKEN_CONTRACTS[0]).toScAddress(),
+        functionName: "approve",
+        args: [
+          new Address(from).toScVal(),
+          new Address(to).toScVal(),
+          nativeToScVal(10_000_000n, { type: "i128" }),
+          nativeToScVal(1000, { type: "u32" }),
+        ],
+      })
+    ).toXDR("base64");
+    assert.equal(validateRelayHostFunction(badApproveSpender, [DUMMY_AUTH]).ok, false);
+
+    // revoke_allowance() allowed on LinkdAgentAllowance
+    const okRevoke = xdr.HostFunction.hostFunctionTypeInvokeContract(
+      new xdr.InvokeContractArgs({
+        contractAddress: new Address(DEFAULT_ALLOWANCE_CONTRACT_ID).toScAddress(),
+        functionName: "revoke_allowance",
+        args: [
+          new Address(from).toScVal(),
+          new Address(to).toScVal(),
+          new Address(DEFAULT_ALLOWED_TOKEN_CONTRACTS[0]).toScVal(),
+        ],
+      })
+    ).toXDR("base64");
+    const okRevokeRes = validateRelayHostFunction(okRevoke, [DUMMY_AUTH]);
+    assert.equal(okRevokeRes.ok, true);
+    assert.equal(okRevokeRes.kind, "allowance");
   });
 
   it("rate limits excessive relay calls", () => {

@@ -1,5 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import http from "node:http";
 import { createApp } from "../app.js";
 
@@ -184,6 +187,7 @@ describe("api-x402 lifecycle and verification", () => {
   it("accepts Soroban smart account (C...) recipients and derives unpaid status without Horizon error", async () => {
     const CONTRACT_RECIPIENT = "CAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QGBA";
     const { app } = createApp({
+      fetchHumanPayments: async () => [],
       verifySettlementTx: async () => ({ verifiedOnChain: false, createdAt: 1_700_000_000 }),
       createPaymentMiddleware: mockPaymentMiddleware,
     });
@@ -371,6 +375,104 @@ describe("api-x402 lifecycle and verification", () => {
       assert.equal(body.code, "REGISTRY_FULL");
     } finally {
       await srv.close();
+    }
+  });
+
+  it("exposes read-only Soroban delegation endpoints using injected RPC fetchers", async () => {
+    const PAYER = "GDVV77NP53MYYSDTRBUVHQKCBPYWY4ZNYYSRISMKDC6CEC4YPT6UVJZO";
+    const AGENT = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+    const TOKEN = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+
+    const { app } = createApp({
+      verifySettlementTx: async () => ({ verifiedOnChain: true, createdAt: 1_700_000_000 }),
+      createPaymentMiddleware: mockPaymentMiddleware,
+      fetchAllowance: async (payer, agent, token) => ({
+        payer,
+        agent,
+        token,
+        maxTotalStroops: 250_000_000n,
+        maxPerTxStroops: 100_000_000n,
+        spentStroops: 80_000_000n,
+        expiresAt: 1_800_000_000,
+        recipientFilter: null,
+        singleUseOnly: true,
+        revoked: false,
+      }),
+      fetchIsLinkPaid: async (_recipient, _token, paymentId) => paymentId === "ld_0123456789abcdef",
+    });
+
+    const srv = await startTestServer(app);
+    try {
+      const dRes = await fetch(`${srv.baseUrl}/delegations/${PAYER}/${AGENT}?token=${TOKEN}`);
+      assert.equal(dRes.status, 200);
+      const dBody = await dRes.json();
+      assert.equal(dBody.exists, true);
+      assert.equal(dBody.maxTotal, "25");
+      assert.equal(dBody.spent, "8");
+      assert.equal(dBody.remaining, "17");
+      assert.equal(dBody.singleUseOnly, true);
+
+      const pRes = await fetch(`${srv.baseUrl}/delegations/links/${PAYER}/ld_0123456789abcdef`);
+      assert.equal(pRes.status, 200);
+      const pBody = await pRes.json();
+      assert.equal(pBody.paid, true);
+
+      const uRes = await fetch(`${srv.baseUrl}/delegations/links/${PAYER}/ld_ffffffffffffffff`);
+      const uBody = await uRes.json();
+      assert.equal(uBody.paid, false);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("persists link metadata across restarts while re-verifying status from chain", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "linkd-store-"));
+    const storagePath = path.join(tmpDir, "links.json");
+    try {
+      const { app: app1 } = createApp({
+        storagePath,
+        fetchHumanPayments: async () => [],
+        verifySettlementTx: async () => ({ verifiedOnChain: true, createdAt: 1_700_000_000 }),
+        createPaymentMiddleware: mockPaymentMiddleware,
+      });
+      const srv1 = await startTestServer(app1);
+      try {
+        const res = await fetch(`${srv1.baseUrl}/links`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            recipient: RECIPIENT,
+            amount: "7.5",
+            paymentId: "ld_1234567890abcdef",
+            description: "Persisted link",
+          }),
+        });
+        assert.equal(res.status, 201);
+        await new Promise((r) => setTimeout(r, 80));
+      } finally {
+        await srv1.close();
+      }
+
+      // Fresh app instance simulating restart: loads link metadata from disk
+      const { app: app2 } = createApp({
+        storagePath,
+        fetchHumanPayments: async () => [],
+        verifySettlementTx: async () => ({ verifiedOnChain: true, createdAt: 1_700_000_000 }),
+        createPaymentMiddleware: mockPaymentMiddleware,
+      });
+      const srv2 = await startTestServer(app2);
+      try {
+        const getRes = await fetch(`${srv2.baseUrl}/links/ld_1234567890abcdef`);
+        assert.equal(getRes.status, 200);
+        const body = await getRes.json();
+        assert.equal(body.amount, "7.5");
+        assert.equal(body.description, "Persisted link");
+        assert.equal(body.status, "unpaid");
+      } finally {
+        await srv2.close();
+      }
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
 });

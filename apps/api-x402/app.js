@@ -1,8 +1,22 @@
 import express from "express";
-import { Address, Asset, Horizon, Networks, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
+import {
+  Account,
+  Address,
+  Asset,
+  BASE_FEE,
+  Contract,
+  Horizon,
+  Networks,
+  TransactionBuilder,
+  nativeToScVal,
+  rpc,
+  scValToNative,
+  xdr,
+} from "@stellar/stellar-sdk";
 import linkdCore from "../../packages/linkd-core/index.js";
+import { createMetadataStore } from "./store.js";
 
-const { createLink, deriveStatus, isPayable, parseTokenAmount, toPublicJSON } = linkdCore;
+const { createLink, deriveStatus, formatTokenAmount, isPayable, isValidStellarAddress, parseTokenAmount, toPublicJSON } = linkdCore;
 
 // Circle USDC on Stellar testnet (SEP-41 Soroban token underlying asset).
 export const DEFAULT_USDC_TESTNET_ISSUER =
@@ -11,7 +25,86 @@ export const DEFAULT_USDC_TESTNET_ISSUER =
 export const DEFAULT_USDC_TESTNET_CONTRACT =
   "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 
+export const DEFAULT_ALLOWANCE_CONTRACT_ID =
+  "CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ";
+
 const DEFAULT_RPC_TESTNET = "https://soroban-testnet.stellar.org";
+const DUMMY_SOURCE_ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+
+export async function defaultFetchAllowance(
+  payer,
+  agent,
+  tokenContract,
+  allowanceContractId,
+  rpcUrl,
+  network
+) {
+  const server = new rpc.Server(rpcUrl);
+  const contract = new Contract(allowanceContractId);
+  const passphrase = String(network).includes("pubnet") ? Networks.PUBLIC : Networks.TESTNET;
+  const dummy = new Account(DUMMY_SOURCE_ACCOUNT, "0");
+  const tx = new TransactionBuilder(dummy, { fee: BASE_FEE, networkPassphrase: passphrase })
+    .addOperation(
+      contract.call(
+        "get_allowance",
+        new Address(payer).toScVal(),
+        new Address(agent).toScVal(),
+        new Address(tokenContract).toScVal()
+      )
+    )
+    .setTimeout(30)
+    .build();
+
+  const sim = await server.simulateTransaction(tx);
+  if (!rpc.Api.isSimulationSuccess(sim) || !sim.result?.retval) {
+    return null;
+  }
+  const native = scValToNative(sim.result.retval);
+  if (!native || typeof native !== "object") return null;
+  return {
+    payer: String(native.payer || payer),
+    agent: String(native.agent || agent),
+    token: String(native.token || tokenContract),
+    maxTotalStroops: BigInt(native.max_total ?? 0),
+    maxPerTxStroops: BigInt(native.max_per_tx ?? 0),
+    spentStroops: BigInt(native.spent ?? 0),
+    expiresAt: Number(native.expires_at ?? 0),
+    recipientFilter: native.recipient_filter ? String(native.recipient_filter) : null,
+    singleUseOnly: Boolean(native.single_use_only),
+    revoked: Boolean(native.revoked),
+  };
+}
+
+export async function defaultFetchIsLinkPaid(
+  recipient,
+  tokenContract,
+  paymentId,
+  allowanceContractId,
+  rpcUrl,
+  network
+) {
+  const server = new rpc.Server(rpcUrl);
+  const contract = new Contract(allowanceContractId);
+  const passphrase = String(network).includes("pubnet") ? Networks.PUBLIC : Networks.TESTNET;
+  const dummy = new Account(DUMMY_SOURCE_ACCOUNT, "0");
+  const tx = new TransactionBuilder(dummy, { fee: BASE_FEE, networkPassphrase: passphrase })
+    .addOperation(
+      contract.call(
+        "is_link_paid",
+        new Address(recipient).toScVal(),
+        new Address(tokenContract).toScVal(),
+        nativeToScVal(paymentId, { type: "string" })
+      )
+    )
+    .setTimeout(30)
+    .build();
+
+  const sim = await server.simulateTransaction(tx);
+  if (!rpc.Api.isSimulationSuccess(sim) || !sim.result?.retval) {
+    return false;
+  }
+  return Boolean(scValToNative(sim.result.retval));
+}
 
 function extractTransferAmount(rawVal) {
   if (typeof rawVal === "bigint") return rawVal;
@@ -219,14 +312,25 @@ export function createApp(options = {}) {
   const horizonUrl = options.horizonUrl || "https://horizon-testnet.stellar.org";
   const rpcUrl = options.rpcUrl || DEFAULT_RPC_TESTNET;
   const usdcIssuer = options.usdcIssuer || DEFAULT_USDC_TESTNET_ISSUER;
+  const allowanceContractId = options.allowanceContractId || DEFAULT_ALLOWANCE_CONTRACT_ID;
+  const defaultTokenContract = options.defaultTokenContract || DEFAULT_USDC_TESTNET_CONTRACT;
   const maxLinks = Number(options.maxLinks || 1000);
   const nowFn = options.nowFn || (() => Math.floor(Date.now() / 1000));
+  const store = createMetadataStore(options.storagePath || null);
   const fetchHumanPayments =
     options.fetchHumanPayments ||
     ((link) => defaultFetchHumanPayments(link, horizonUrl, rpcUrl, network));
   const verifySettlementTx =
     options.verifySettlementTx ||
     ((txHash) => defaultVerifySettlementTx(txHash, horizonUrl));
+  const fetchAllowance =
+    options.fetchAllowance ||
+    ((payer, agent, token) =>
+      defaultFetchAllowance(payer, agent, token, allowanceContractId, rpcUrl, network));
+  const fetchIsLinkPaid =
+    options.fetchIsLinkPaid ||
+    ((recipient, token, paymentId) =>
+      defaultFetchIsLinkPaid(recipient, token, paymentId, allowanceContractId, rpcUrl, network));
   const createPaymentMiddleware = options.createPaymentMiddleware;
 
   if (typeof createPaymentMiddleware !== "function") {
@@ -269,11 +373,72 @@ export function createApp(options = {}) {
   });
 
   // In-memory registry of link *parameters* and per-link x402 middleware.
-  // Payment completion is never persisted as truth; status is always re-derived.
+  // Optional metadata store persists link parameters and tx-hash hints only.
+  // Payment completion is never stored as truth; status is always re-derived.
   const links = new Map(); // id -> PaymentLink
   const routeMiddlewares = new Map(); // id -> Express middleware
   const agentSettlements = new Map(); // id -> [{ txHash, amountStroops, createdAt, verifiedOnChain }]
   const inFlightSingleUse = new Set(); // id currently settling (prevents single-use race)
+
+  let hydratePromise = null;
+  function ensureHydrated() {
+    if (!hydratePromise) {
+      hydratePromise = (async () => {
+        const snapshot = await store.load();
+        for (const item of snapshot.links) {
+          if (!item || !item.id || links.has(item.id)) continue;
+          try {
+            const restored = {
+              ...item,
+              amountStroops: BigInt(item.amountStroops),
+            };
+            registerLink(restored);
+          } catch {
+            // Skip malformed legacy metadata entries.
+          }
+        }
+        for (const [linkId, list] of Object.entries(snapshot.receipts || {})) {
+          if (!Array.isArray(list)) continue;
+          const hydrated = [];
+          for (const rec of list) {
+            if (!rec || !rec.txHash) continue;
+            hydrated.push({
+              txHash: String(rec.txHash),
+              amountStroops: BigInt(rec.amountStroops || "0"),
+              createdAt: Number(rec.createdAt || 0),
+              verifiedOnChain: Boolean(rec.verifiedOnChain),
+            });
+          }
+          if (hydrated.length > 0) {
+            agentSettlements.set(linkId, hydrated);
+          }
+        }
+      })();
+    }
+    return hydratePromise;
+  }
+
+  function persistMetadata() {
+    const serialLinks = Array.from(links.values()).map((l) => ({
+      ...l,
+      amountStroops: l.amountStroops.toString(),
+    }));
+    const serialReceipts = {};
+    for (const [id, list] of agentSettlements.entries()) {
+      serialReceipts[id] = list.map((r) => ({
+        txHash: r.txHash,
+        amountStroops: r.amountStroops.toString(),
+        createdAt: r.createdAt,
+        verifiedOnChain: r.verifiedOnChain,
+      }));
+    }
+    void store.save({ links: serialLinks, receipts: serialReceipts });
+  }
+
+  app.use(async (_req, _res, next) => {
+    await ensureHydrated();
+    next();
+  });
 
   function evictExpiredLinks(now) {
     for (const [id, link] of links.entries()) {
@@ -288,18 +453,30 @@ export function createApp(options = {}) {
   async function deriveLinkStatus(link) {
     const human = await fetchHumanPayments(link);
     const seenHashes = new Set(human.map((p) => p.txHash).filter(Boolean));
-    const agent = (agentSettlements.get(link.id) || [])
-      .filter((p) => !p.txHash || !seenHashes.has(p.txHash))
-      .map((p) => ({
+    const hints = agentSettlements.get(link.id) || [];
+    const agent = [];
+    for (const p of hints) {
+      if (p.txHash && seenHashes.has(p.txHash)) continue;
+      // Re-verify persisted tx-hash hints that came from disk (or are unverified).
+      let ok = Boolean(p.verifiedOnChain);
+      let createdAt = p.createdAt;
+      if (p.txHash && !ok) {
+        const check = await verifySettlementTx(p.txHash);
+        ok = Boolean(check.verifiedOnChain);
+        if (check.createdAt) createdAt = check.createdAt;
+      }
+      if (!ok) continue;
+      agent.push({
         memo: link.paymentId,
         to: link.recipient,
         assetCode: link.assetCode,
         assetIssuer: link.assetIssuer,
         amountStroops: p.amountStroops,
-        txHash: p.txHash || `agent_${p.createdAt}`,
-        createdAt: p.createdAt,
+        txHash: p.txHash || `agent_${createdAt}`,
+        createdAt,
         successful: true,
-      }));
+      });
+    }
     return deriveStatus(link, [...human, ...agent], nowFn());
   }
 
@@ -382,6 +559,7 @@ export function createApp(options = {}) {
       }
 
       registerLink(link);
+      persistMetadata();
       const pub = toPublicJSON(link);
       res.status(201).json({
         ...pub,
@@ -488,6 +666,7 @@ export function createApp(options = {}) {
         verifiedOnChain: true,
       };
       agentSettlements.set(link.id, [...(agentSettlements.get(link.id) || []), record]);
+      persistMetadata();
 
       const derivation = await deriveLinkStatus(link);
       const explorerBase = network.includes("pubnet")
@@ -508,6 +687,74 @@ export function createApp(options = {}) {
       });
     }
   );
+
+  // Read-only Soroban delegation endpoints for LinkdAgentAllowance.
+  app.get("/delegations/links/:recipient/:paymentId", async (req, res) => {
+    const recipient = String(req.params.recipient || "").trim();
+    const paymentId = String(req.params.paymentId || "").trim();
+    const token = String(req.query.token || defaultTokenContract).trim();
+    if (!isValidStellarAddress(recipient) || !/^ld_[0-9a-f]{16}$/.test(paymentId)) {
+      return res.status(400).json({ error: "Invalid recipient or paymentId", code: "INVALID_REQUEST" });
+    }
+    try {
+      const paid = await fetchIsLinkPaid(recipient, token, paymentId);
+      res.json({
+        paid: Boolean(paid),
+        recipient,
+        token,
+        paymentId,
+        contractId: allowanceContractId,
+      });
+    } catch (err) {
+      res.status(502).json({ error: `delegation lookup failed: ${err.message}` });
+    }
+  });
+
+  app.get("/delegations/:payer/:agent", async (req, res) => {
+    const payer = String(req.params.payer || "").trim();
+    const agent = String(req.params.agent || "").trim();
+    const token = String(req.query.token || defaultTokenContract).trim();
+    if (!isValidStellarAddress(payer) || !isValidStellarAddress(agent)) {
+      return res.status(400).json({ error: "Invalid payer or agent address", code: "INVALID_ADDRESS" });
+    }
+    try {
+      const allowance = await fetchAllowance(payer, agent, token);
+      if (!allowance) {
+        return res.json({
+          exists: false,
+          payer,
+          agent,
+          token,
+          contractId: allowanceContractId,
+        });
+      }
+      const remainingStroops =
+        allowance.maxTotalStroops > allowance.spentStroops
+          ? allowance.maxTotalStroops - allowance.spentStroops
+          : 0n;
+      res.json({
+        exists: true,
+        payer: allowance.payer,
+        agent: allowance.agent,
+        token: allowance.token,
+        contractId: allowanceContractId,
+        maxTotal: formatTokenAmount(allowance.maxTotalStroops),
+        maxTotalStroops: allowance.maxTotalStroops.toString(),
+        maxPerTx: formatTokenAmount(allowance.maxPerTxStroops),
+        maxPerTxStroops: allowance.maxPerTxStroops.toString(),
+        spent: formatTokenAmount(allowance.spentStroops),
+        spentStroops: allowance.spentStroops.toString(),
+        remaining: formatTokenAmount(remainingStroops),
+        remainingStroops: remainingStroops.toString(),
+        expiresAt: allowance.expiresAt,
+        recipientFilter: allowance.recipientFilter,
+        singleUseOnly: allowance.singleUseOnly,
+        revoked: allowance.revoked,
+      });
+    } catch (err) {
+      res.status(502).json({ error: `delegation lookup failed: ${err.message}` });
+    }
+  });
 
   return { app, links, agentSettlements, deriveLinkStatus };
 }

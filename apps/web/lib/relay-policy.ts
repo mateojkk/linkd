@@ -13,6 +13,9 @@ export const DEFAULT_ALLOWED_TOKEN_CONTRACTS = [
   "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC", // Testnet native XLM SAC
 ];
 
+export const DEFAULT_ALLOWANCE_CONTRACT_ID =
+  "CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ";
+
 type RateGlobal = typeof globalThis & {
   __linkdRelayRateLimit?: Map<string, number[]>;
 };
@@ -72,9 +75,16 @@ export function validateRelayOrigin(
 }
 
 /**
- * Allowlist strictly the two host functions Linkd needs:
+ * Allowlist strictly the contract host functions Linkd needs:
  * 1. createContractV2 deploying an accepted OpenZeppelin Smart Account WASM hash.
- * 2. invokeContract calling `transfer(from, to, amount)` on an approved token SAC.
+ * 2. invokeContract on approved token SACs:
+ *    - `transfer(from, to, amount)` (3 args)
+ *    - `approve(from, spender, amount, live_until_ledger)` (4 args) ONLY when
+ *      spender === allowanceContractId
+ * 3. invokeContract on LinkdAgentAllowance (allowanceContractId):
+ *    - `grant_allowance` (8 args)
+ *    - `revoke_allowance` (3 args)
+ *    - `pay_direct` (6 args)
  */
 export function validateRelayHostFunction(
   funcXdrBase64: string,
@@ -82,8 +92,9 @@ export function validateRelayHostFunction(
   config?: {
     acceptedWasmHashes?: string[];
     allowedTokenContracts?: string[];
+    allowanceContractId?: string;
   }
-): { ok: true; kind: "deploy" | "transfer" } | { ok: false; error: string; errorCode: string } {
+): { ok: true; kind: "deploy" | "transfer" | "approve" | "allowance" } | { ok: false; error: string; errorCode: string } {
   if (!Array.isArray(authXdrs) || authXdrs.length !== 1 || typeof authXdrs[0] !== "string") {
     return {
       ok: false,
@@ -111,6 +122,7 @@ export function validateRelayHostFunction(
   const allowedTokens = new Set(
     config?.allowedTokenContracts || DEFAULT_ALLOWED_TOKEN_CONTRACTS
   );
+  const allowanceContractId = config?.allowanceContractId || DEFAULT_ALLOWANCE_CONTRACT_ID;
 
   if (hostFunc.type === "hostFunctionTypeCreateContractV2") {
     const exec = hostFunc.createContractV2.executable;
@@ -141,21 +153,59 @@ export function validateRelayHostFunction(
       return { ok: false, error: "Invalid target contract address.", errorCode: "UNAUTHORIZED" };
     }
     const fnName = readXdrString(invoke.functionName);
-    if (!allowedTokens.has(targetContract)) {
+    const args = Array.isArray(invoke.args) ? invoke.args : [];
+
+    // Approved token SAC calls
+    if (allowedTokens.has(targetContract)) {
+      if (fnName === "transfer" && args.length === 3) {
+        return { ok: true, kind: "transfer" };
+      }
+      if (fnName === "approve" && args.length === 4) {
+        try {
+          const spenderArg = args[1] as { type?: string; address?: xdr.ScAddress };
+          if (spenderArg?.type === "scvAddress" && spenderArg.address) {
+            const spender = Address.fromScAddress(spenderArg.address).toString();
+            if (spender === allowanceContractId) {
+              return { ok: true, kind: "approve" };
+            }
+          }
+        } catch {
+          // Fall through to rejection below.
+        }
+        return {
+          ok: false,
+          error: "Token approve() is only permitted for the LinkdAgentAllowance contract spender.",
+          errorCode: "UNAUTHORIZED",
+        };
+      }
       return {
         ok: false,
-        error: `Target contract ${targetContract} is not allowlisted on this relay.`,
+        error: `Only transfer() or scoped approve() calls are permitted on token contracts (got ${fnName}).`,
         errorCode: "UNAUTHORIZED",
       };
     }
-    if (fnName !== "transfer" || !Array.isArray(invoke.args) || invoke.args.length !== 3) {
+
+    // Approved LinkdAgentAllowance contract calls
+    if (targetContract === allowanceContractId) {
+      if (
+        (fnName === "grant_allowance" && args.length === 8) ||
+        (fnName === "revoke_allowance" && args.length === 3) ||
+        (fnName === "pay_direct" && args.length === 6)
+      ) {
+        return { ok: true, kind: "allowance" };
+      }
       return {
         ok: false,
-        error: `Only 3-arg transfer() calls are permitted on token contracts (got ${fnName}).`,
+        error: `Method ${fnName} with ${args.length} args is not allowlisted on LinkdAgentAllowance.`,
         errorCode: "UNAUTHORIZED",
       };
     }
-    return { ok: true, kind: "transfer" };
+
+    return {
+      ok: false,
+      error: `Target contract ${targetContract} is not allowlisted on this relay.`,
+      errorCode: "UNAUTHORIZED",
+    };
   }
 
   return {
