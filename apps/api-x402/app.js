@@ -1,5 +1,5 @@
 import express from "express";
-import { Horizon } from "@stellar/stellar-sdk";
+import { Address, Asset, Horizon, Networks, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 import linkdCore from "../../packages/linkd-core/index.js";
 
 const { createLink, deriveStatus, isPayable, parseTokenAmount, toPublicJSON } = linkdCore;
@@ -8,12 +8,114 @@ const { createLink, deriveStatus, isPayable, parseTokenAmount, toPublicJSON } = 
 export const DEFAULT_USDC_TESTNET_ISSUER =
   "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
 
+export const DEFAULT_USDC_TESTNET_CONTRACT =
+  "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+
+const DEFAULT_RPC_TESTNET = "https://soroban-testnet.stellar.org";
+
+function extractTransferAmount(rawVal) {
+  if (typeof rawVal === "bigint") return rawVal;
+  if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
+    return BigInt(Math.trunc(rawVal));
+  }
+  if (typeof rawVal === "string" && /^\d+$/.test(rawVal)) {
+    return BigInt(rawVal);
+  }
+  if (rawVal && typeof rawVal === "object" && "amount" in rawVal) {
+    return extractTransferAmount(rawVal.amount);
+  }
+  return null;
+}
+
+async function fetchSorobanPaymentsForContract(link, horizonUrl, rpcUrl, network) {
+  try {
+    const server = new rpc.Server(rpcUrl);
+    const latest = await server.getLatestLedger();
+    let oldest = Math.max(1, latest.sequence - 17280);
+    try {
+      const health = await server.getHealth();
+      if (typeof health.oldestLedger === "number" && health.oldestLedger > 0) {
+        oldest = Math.max(health.oldestLedger, latest.sequence - 120960);
+      }
+    } catch {
+      // Fallback to ~24h window when getHealth is unavailable.
+    }
+
+    const passphrase = String(network).includes("pubnet") ? Networks.PUBLIC : Networks.TESTNET;
+    const tokenContract =
+      link.assetCode === "USDC" && (!link.assetIssuer || link.assetIssuer === DEFAULT_USDC_TESTNET_ISSUER)
+        ? DEFAULT_USDC_TESTNET_CONTRACT
+        : new Asset(link.assetCode, link.assetIssuer).contractId(passphrase);
+
+    const transferTopic = xdr.ScVal.scvSymbol("transfer").toXDR("base64");
+    const toTopic = new Address(link.recipient).toScVal().toXDR("base64");
+
+    const res = await server.getEvents({
+      startLedger: oldest,
+      filters: [
+        { type: "contract", contractIds: [tokenContract], topics: [[transferTopic, "*", toTopic, "*"]] },
+        { type: "contract", contractIds: [tokenContract], topics: [[transferTopic, "*", toTopic]] },
+      ],
+      limit: 100,
+    });
+
+    const records = [];
+    const seen = new Set();
+    for (const ev of res.events || []) {
+      if (seen.has(ev.txHash)) continue;
+      seen.add(ev.txHash);
+      if (!ev.topic || ev.topic.length < 3) continue;
+      let to = "";
+      try {
+        to = String(scValToNative(ev.topic[2]));
+      } catch {
+        continue;
+      }
+      if (to !== link.recipient) continue;
+      let amountStroops = null;
+      try {
+        amountStroops = extractTransferAmount(scValToNative(ev.value));
+      } catch {
+        amountStroops = null;
+      }
+      if (amountStroops === null || amountStroops <= 0n) continue;
+      let memo = "";
+      try {
+        const txRes = await fetch(`${horizonUrl}/transactions/${ev.txHash}`);
+        if (txRes.ok) memo = (await txRes.json()).memo || "";
+      } catch {
+        memo = "";
+      }
+      records.push({
+        memo,
+        to,
+        assetCode: link.assetCode,
+        assetIssuer: link.assetIssuer || DEFAULT_USDC_TESTNET_ISSUER,
+        amountStroops,
+        txHash: ev.txHash,
+        createdAt: Math.floor(new Date(ev.ledgerClosedAt).getTime() / 1000),
+        successful: true,
+      });
+    }
+    return records;
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Fetch classic Horizon payments to a link's recipient and attach each tx memo.
- * Horizon payment records do not carry the memo directly, so we fetch the tx
- * record for matching asset candidates.
+ * Fetch classic Horizon payments (for G...) or Soroban SAC transfer events
+ * (for C...) to a link's recipient and attach each tx memo.
  */
-export async function defaultFetchHumanPayments(link, horizonUrl) {
+export async function defaultFetchHumanPayments(
+  link,
+  horizonUrl,
+  rpcUrl = DEFAULT_RPC_TESTNET,
+  network = "stellar:testnet"
+) {
+  if (typeof link.recipient === "string" && link.recipient.startsWith("C")) {
+    return fetchSorobanPaymentsForContract(link, horizonUrl, rpcUrl, network);
+  }
   const horizon = new Horizon.Server(horizonUrl);
   const raw = [];
   let page;
@@ -115,11 +217,13 @@ export function createApp(options = {}) {
   const port = Number(options.port || 3001);
   const publicBaseUrl = options.publicBaseUrl || `http://localhost:${port}`;
   const horizonUrl = options.horizonUrl || "https://horizon-testnet.stellar.org";
+  const rpcUrl = options.rpcUrl || DEFAULT_RPC_TESTNET;
   const usdcIssuer = options.usdcIssuer || DEFAULT_USDC_TESTNET_ISSUER;
+  const maxLinks = Number(options.maxLinks || 1000);
   const nowFn = options.nowFn || (() => Math.floor(Date.now() / 1000));
   const fetchHumanPayments =
     options.fetchHumanPayments ||
-    ((link) => defaultFetchHumanPayments(link, horizonUrl));
+    ((link) => defaultFetchHumanPayments(link, horizonUrl, rpcUrl, network));
   const verifySettlementTx =
     options.verifySettlementTx ||
     ((txHash) => defaultVerifySettlementTx(txHash, horizonUrl));
@@ -130,12 +234,27 @@ export function createApp(options = {}) {
   }
 
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: "32kb" }));
 
   // CORS for browser apps (apps/web) and x402 headers.
+  // Allow explicit configured origins, otherwise wildcard (never reflect arbitrary origins).
+  const allowedCorsOrigins = options.corsOrigin
+    ? String(options.corsOrigin)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : null;
+
   app.use((req, res, next) => {
-    const origin = options.corsOrigin || req.headers.origin || "*";
-    res.setHeader("Access-Control-Allow-Origin", origin);
+    if (allowedCorsOrigins) {
+      const reqOrigin = req.headers.origin;
+      if (reqOrigin && allowedCorsOrigins.includes(reqOrigin)) {
+        res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+        res.setHeader("Vary", "Origin");
+      }
+    } else {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+    }
     res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
     res.setHeader(
       "Access-Control-Allow-Headers",
@@ -154,6 +273,17 @@ export function createApp(options = {}) {
   const links = new Map(); // id -> PaymentLink
   const routeMiddlewares = new Map(); // id -> Express middleware
   const agentSettlements = new Map(); // id -> [{ txHash, amountStroops, createdAt, verifiedOnChain }]
+  const inFlightSingleUse = new Set(); // id currently settling (prevents single-use race)
+
+  function evictExpiredLinks(now) {
+    for (const [id, link] of links.entries()) {
+      if (link.expiresAt !== null && now > link.expiresAt && !inFlightSingleUse.has(id)) {
+        links.delete(id);
+        routeMiddlewares.delete(id);
+        agentSettlements.delete(id);
+      }
+    }
+  }
 
   async function deriveLinkStatus(link) {
     const human = await fetchHumanPayments(link);
@@ -234,6 +364,23 @@ export function createApp(options = {}) {
         now: nowFn(),
       });
 
+      if (links.has(link.id)) {
+        return res.status(409).json({
+          error: "Link ID already exists",
+          code: "LINK_ID_EXISTS",
+        });
+      }
+
+      if (links.size >= maxLinks) {
+        evictExpiredLinks(nowFn());
+      }
+      if (links.size >= maxLinks) {
+        return res.status(429).json({
+          error: "Link registry full",
+          code: "REGISTRY_FULL",
+        });
+      }
+
       registerLink(link);
       const pub = toPublicJSON(link);
       res.status(201).json({
@@ -294,6 +441,20 @@ export function createApp(options = {}) {
           });
         }
 
+        if (link.singleUse) {
+          if (inFlightSingleUse.has(link.id)) {
+            return res.status(409).json({
+              error: "Link settlement already in progress",
+              code: "LINK_SETTLEMENT_IN_PROGRESS",
+              link: toPublicJSON(link, derivation),
+            });
+          }
+          inFlightSingleUse.add(link.id);
+          const release = () => inFlightSingleUse.delete(link.id);
+          res.once("finish", release);
+          res.once("close", release);
+        }
+
         req.linkdLink = link;
         next();
       } catch (err) {
@@ -306,17 +467,25 @@ export function createApp(options = {}) {
       if (!mw) return res.status(404).json({ error: "link resource missing", code: "NOT_FOUND" });
       return mw(req, res, next);
     },
-    // Step 3: Facilitator settled payment -> verify on-chain and serve resource.
+    // Step 3: Facilitator settled payment -> verify on-chain and fail closed if unverified.
     async (req, res) => {
       const link = req.linkdLink;
       const settleTxHash = decodePaymentResponseHeader(res);
       const verification = await verifySettlementTx(settleTxHash);
 
+      if (!settleTxHash || !verification.verifiedOnChain) {
+        return res.status(502).json({
+          error: "Payment settlement could not be verified on-chain",
+          code: "SETTLEMENT_UNVERIFIED",
+          txHash: settleTxHash || null,
+        });
+      }
+
       const record = {
         txHash: settleTxHash,
         amountStroops: link.amountStroops,
         createdAt: verification.createdAt || nowFn(),
-        verifiedOnChain: verification.verifiedOnChain,
+        verifiedOnChain: true,
       };
       agentSettlements.set(link.id, [...(agentSettlements.get(link.id) || []), record]);
 

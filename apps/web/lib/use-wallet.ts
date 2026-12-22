@@ -1,22 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useLinkdSession } from "@/components/Providers";
 import {
   getAccountBalances,
-  fundWithFriendbot,
   getRecentPayments,
-  addTrustlineWithPrivySigner,
+  isContractAddress,
+  explorerAddressUrl,
   TESTNET_USDC_ISSUER,
   type RecentPayment,
   type AssetBalance,
 } from "@/lib/linkd";
 
-const USDC_LINK_LIKE = {
-  assetCode: "USDC",
-  assetIssuer: TESTNET_USDC_ISSUER,
-} as Parameters<typeof addTrustlineWithPrivySigner>[0]["link"];
+export { explorerAddressUrl };
 
 export function formatBalanceDisplay(raw: string | undefined): string {
   if (!raw) return "0.00";
@@ -55,7 +52,6 @@ export function useWalletAccount(options?: { loadActivity?: boolean; activityLim
   const [balances, setBalances] = useState<AssetBalance[] | null>(null);
   const [activity, setActivity] = useState<RecentPayment[]>([]);
   const [refreshing, setRefreshing] = useState(false);
-  const [settingUp, setSettingUp] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -65,72 +61,14 @@ export function useWalletAccount(options?: { loadActivity?: boolean; activityLim
     if (session.ready && !session.authenticated) router.replace("/login");
   }, [session.ready, session.authenticated, router]);
 
-  const fundAttemptedRef = useRef<Set<string>>(new Set());
-  const trustlineAttemptedRef = useRef<Set<string>>(new Set());
-
   const refreshAccount = useCallback(
     async (address: string) => {
       setRefreshing(true);
-      const isTestnet = (process.env.NEXT_PUBLIC_STELLAR_NETWORK || "stellar:testnet").includes(
-        "testnet"
-      );
-
-      let currentBalances: AssetBalance[] | null = null;
       try {
-        currentBalances = await getAccountBalances(address);
+        const currentBalances = await getAccountBalances(address);
         setBalances(currentBalances);
       } catch {
-        currentBalances = null;
         setBalances(null);
-      }
-
-      // Silent onboarding step 1: activate brand-new testnet accounts via friendbot.
-      if (!currentBalances && isTestnet && !fundAttemptedRef.current.has(address)) {
-        fundAttemptedRef.current.add(address);
-        setSettingUp(true);
-        try {
-          await fundWithFriendbot(address);
-          await new Promise((r) => setTimeout(r, 3500));
-          currentBalances = await getAccountBalances(address);
-          setBalances(currentBalances);
-        } catch {
-          currentBalances = null;
-          setBalances(null);
-        }
-      }
-
-      // Silent onboarding step 2: enable USDC automatically once the account is live.
-      const hasUsdc = Boolean(
-        currentBalances?.some((b) => b.code === "USDC" && b.issuer === TESTNET_USDC_ISSUER)
-      );
-      if (
-        currentBalances &&
-        !hasUsdc &&
-        session.signHash &&
-        !trustlineAttemptedRef.current.has(address)
-      ) {
-        trustlineAttemptedRef.current.add(address);
-        setSettingUp(true);
-        try {
-          await addTrustlineWithPrivySigner({
-            address,
-            link: USDC_LINK_LIKE,
-            signHash: session.signHash,
-          });
-          await new Promise((r) => setTimeout(r, 2500));
-          currentBalances = await getAccountBalances(address);
-          setBalances(currentBalances);
-        } catch {
-          // Leave silent; user can refresh later without seeing crypto errors.
-        }
-      }
-
-      setSettingUp(false);
-
-      if (!currentBalances) {
-        setActivity([]);
-        setRefreshing(false);
-        return;
       }
 
       if (loadActivity) {
@@ -142,7 +80,7 @@ export function useWalletAccount(options?: { loadActivity?: boolean; activityLim
       }
       setRefreshing(false);
     },
-    [loadActivity, activityLimit, session.signHash]
+    [loadActivity, activityLimit]
   );
 
   useEffect(() => {
@@ -157,15 +95,20 @@ export function useWalletAccount(options?: { loadActivity?: boolean; activityLim
     (b) => b.code === "USDC" && b.issuer === TESTNET_USDC_ISSUER
   );
 
+  // Soroban C... Smart Accounts accept USDC natively without classic trustlines.
+  const usdcReady = Boolean(
+    walletAddress && (isContractAddress(walletAddress) || usdcBalance)
+  );
+
   return {
     session,
     walletAddress,
     balances,
     usdcBalance,
-    usdcReady: Boolean(usdcBalance),
+    usdcReady,
     activity,
     refreshing,
-    settingUp,
+    settingUp: false,
     notice,
     error,
     setNotice,

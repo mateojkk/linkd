@@ -5,6 +5,7 @@ import {
   formatBalanceDisplay,
   formatShortTime,
   truncateAddress,
+  explorerAddressUrl,
 } from "@/lib/use-wallet";
 
 export default function ActivityPage() {
@@ -47,7 +48,7 @@ export default function ActivityPage() {
               </button>
               <a
                 className="btn secondary xs-btn"
-                href={`https://stellar.expert/explorer/testnet/account/${walletAddress}`}
+                href={explorerAddressUrl(walletAddress)}
                 target="_blank"
                 rel="noreferrer"
               >
@@ -59,14 +60,14 @@ export default function ActivityPage() {
         {!walletAddress ? (
           <div style={{ padding: "24px 0", textAlign: "center" }}>
             <div style={{ fontWeight: 500, fontSize: 15 }}>
-              {session.mode === "privy"
-                ? "Activating your Linkd account..."
+              {session.mode === "smart-account"
+                ? "Connecting your Smart Account..."
                 : "Preview mode"}
             </div>
             <p className="small muted" style={{ margin: "6px auto 0", maxWidth: 380 }}>
-              {session.mode === "privy"
-                ? "Your payment history will appear here automatically once your account finishes activating."
-                : "Sign in with a configured Privy app ID to track live payments to your Linkd account."}
+              {session.mode === "smart-account"
+                ? "Your payment history will appear here automatically once your account loads."
+                : "Sign in with a Passkey Smart Account to track live payments on Stellar testnet."}
             </p>
           </div>
         ) : activity.length === 0 ? (

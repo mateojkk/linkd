@@ -8,7 +8,7 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "node --test packages/linkd-core/test/*.test.js apps/api-x402/test/*.test.js",
+    "test": "node --test packages/linkd-core/test/*.test.js apps/api-x402/test/*.test.js && node --experimental-strip-types --test apps/web/test/security.test.mjs",
     "demo": "node demo/testnet-demo.mjs",
     "demo:delegation": "node demo/delegation-demo.mjs"
   },

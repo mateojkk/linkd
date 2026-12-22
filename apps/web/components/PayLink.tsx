@@ -5,14 +5,13 @@ import Link from "next/link";
 import {
   decodeLinkHash,
   deriveLinkStatusFromChain,
+  explorerAddressUrl,
+  explorerTxUrl,
   payWithDemoSecret,
-  payWithPrivySigner,
-  addTrustlineWithPrivySigner,
-  fundWithFriendbot,
-  getAssetBalance,
-  resolveLinkAsset,
+  resolveLinkTokenContract,
   type LinkParams,
 } from "@/lib/linkd";
+import { payLinkWithSmartAccount } from "@/lib/smart-account";
 import { formatTokenAmount, parseTokenAmount } from "@linkd/core";
 import { useLinkdSession } from "@/components/Providers";
 
@@ -39,6 +38,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
   const [error, setError] = useState("");
   const [secret, setSecret] = useState("");
   const [paying, setPaying] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [paidTx, setPaidTx] = useState("");
   const [copiedField, setCopiedField] = useState("");
 
@@ -79,45 +79,33 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
     }, 2000);
   }
 
-  async function payWithLinkdAccount() {
-    if (!link || !status || !walletAddress || !session.signHash) return;
+  async function handlePasskeySignIn() {
+    setSigningIn(true);
+    setError("");
+    try {
+      await session.signInWithPasskey();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not sign in with passkey.");
+    } finally {
+      setSigningIn(false);
+    }
+  }
+
+  async function payWithPasskeyAccount() {
+    if (!link || !status || !walletAddress) return;
     setPaying(true);
     setError("");
     setPaidTx("");
     try {
-      // Silently ensure testnet account & asset readiness before paying.
-      const asset = resolveLinkAsset(link);
-      let balance: string | null = null;
-      try {
-        balance = await getAssetBalance(walletAddress, asset.getCode(), asset.getIssuer());
-      } catch {
-        const isTestnet = (process.env.NEXT_PUBLIC_STELLAR_NETWORK || "stellar:testnet").includes(
-          "testnet"
-        );
-        if (isTestnet) {
-          await fundWithFriendbot(walletAddress);
-          await new Promise((r) => setTimeout(r, 3000));
-        }
-      }
-      if (balance === null) {
-        await addTrustlineWithPrivySigner({
-          address: walletAddress,
-          link,
-          signHash: session.signHash,
-        });
-        throw new Error(
-          `Your Linkd account is now activated for ${link.assetCode}. Add test ${link.assetCode} from Circle faucet, then tap Pay again.`
-        );
-      }
-
+      const tokenContract = resolveLinkTokenContract(link);
       const amountToPay = formatTokenAmount(status.remainingStroops);
-      const result = await payWithPrivySigner({
-        address: walletAddress,
-        link,
+      const result = await payLinkWithSmartAccount({
+        recipient: link.recipient,
         amount: amountToPay,
-        signHash: session.signHash,
+        tokenContract,
+        paymentId: link.paymentId,
       });
-      setPaidTx(result.hash as string);
+      setPaidTx(result.hash);
       await refresh(link);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -237,7 +225,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
           <span className="receipt-v">
             <a
               className="mono receipt-val-text"
-              href={`https://stellar.expert/explorer/testnet/account/${link.recipient}`}
+              href={explorerAddressUrl(link.recipient)}
               target="_blank"
               rel="noreferrer"
               title={link.recipient}
@@ -319,7 +307,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
                   Receipt:{" "}
                   <a
                     className="mono"
-                    href={`https://stellar.expert/explorer/testnet/tx/${status.settledByTxHash}`}
+                    href={explorerTxUrl(status.settledByTxHash)}
                     target="_blank"
                     rel="noreferrer"
                   >
@@ -332,7 +320,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
                   {" "}Your receipt:{" "}
                   <a
                     className="mono"
-                    href={`https://stellar.expert/explorer/testnet/tx/${paidTx}`}
+                    href={explorerTxUrl(paidTx)}
                     target="_blank"
                     rel="noreferrer"
                   >
@@ -354,10 +342,10 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
         </div>
       )}
 
-      {/* Primary Web2 checkout area */}
+      {/* Primary Web2 Passkey Smart Account checkout area */}
       {isPayableNow && (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          {session.authenticated && walletAddress && session.signHash ? (
+          {session.authenticated && session.mode === "smart-account" && walletAddress ? (
             <>
               <div
                 style={{
@@ -371,43 +359,43 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
                   fontSize: 12.5,
                 }}
               >
-                <span className="muted">Paying as</span>
-                <span style={{ fontWeight: 500 }}>
-                  {session.displayName || session.userLabel}
+                <span className="muted">Paying with passkey</span>
+                <span style={{ fontWeight: 500 }} className="mono">
+                  {truncateAddress(walletAddress)}
                 </span>
               </div>
 
               <button
                 type="button"
                 className="btn-full"
-                onClick={payWithLinkdAccount}
+                onClick={() => void payWithPasskeyAccount()}
                 disabled={paying}
               >
                 {paying
-                  ? "Sending payment..."
-                  : `Pay $${formatTokenAmount(status!.remainingStroops)} ${link.assetCode}`}
+                  ? "Confirming with passkey..."
+                  : `Pay $${formatTokenAmount(status!.remainingStroops)} ${link.assetCode} with passkey`}
               </button>
             </>
-          ) : session.mode === "privy" ? (
+          ) : (
             <>
               <button
                 type="button"
                 className="btn-full"
-                onClick={() => session.login()}
-                disabled={!session.ready}
+                onClick={() => void handlePasskeySignIn()}
+                disabled={!session.ready || signingIn || !session.webAuthnSupported}
               >
-                {session.authenticated
-                  ? "Preparing your Linkd account..."
-                  : `Sign in with email to pay $${formatTokenAmount(status!.remainingStroops)}`}
+                {signingIn
+                  ? "Waiting for passkey..."
+                  : `Sign in with passkey to pay $${formatTokenAmount(status!.remainingStroops)}`}
               </button>
               <p className="xs muted" style={{ textAlign: "center", margin: 0 }}>
-                No wallet app or extension required. Instant verification on Stellar.
+                New to Linkd?{" "}
+                <Link href="/login" style={{ textDecoration: "underline" }}>
+                  Create a passkey account
+                </Link>
+                . No wallet extension or gas needed.
               </p>
             </>
-          ) : (
-            <Link href="/login" className="btn btn-full">
-              Sign in to Linkd
-            </Link>
           )}
 
           {/* Collapsible developer testnet fallback */}
@@ -434,7 +422,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
               <button
                 type="button"
                 className="secondary btn-full"
-                onClick={payWithSecret}
+                onClick={() => void payWithSecret()}
                 disabled={paying || !secret.trim()}
               >
                 {paying

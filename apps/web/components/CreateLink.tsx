@@ -367,7 +367,7 @@ export default function CreateLink({
               <input
                 id="recipient"
                 className="mono"
-                placeholder="G..."
+                placeholder="C... or G..."
                 value={recipient}
                 onChange={(e) => {
                   setRecipient(e.target.value);

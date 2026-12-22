@@ -180,4 +180,197 @@ describe("api-x402 lifecycle and verification", () => {
       await srv.close();
     }
   });
+
+  it("accepts Soroban smart account (C...) recipients and derives unpaid status without Horizon error", async () => {
+    const CONTRACT_RECIPIENT = "CAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QGBA";
+    const { app } = createApp({
+      verifySettlementTx: async () => ({ verifiedOnChain: false, createdAt: 1_700_000_000 }),
+      createPaymentMiddleware: mockPaymentMiddleware,
+    });
+
+    const srv = await startTestServer(app);
+    try {
+      const createRes = await fetch(`${srv.baseUrl}/links`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          recipient: CONTRACT_RECIPIENT,
+          amount: "3",
+          description: "Smart account link",
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.recipient, CONTRACT_RECIPIENT);
+
+      const statusRes = await fetch(`${srv.baseUrl}/links/${created.id}`);
+      assert.equal(statusRes.status, 200);
+      const statusBody = await statusRes.json();
+      assert.equal(statusBody.status, "unpaid");
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("rejects duplicate link IDs with 409 so attackers cannot hijack recipient", async () => {
+    const OTHER_RECIPIENT = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+    const { app } = createApp({
+      fetchHumanPayments: async () => [],
+      verifySettlementTx: async () => ({ verifiedOnChain: true, createdAt: 1_700_000_000 }),
+      createPaymentMiddleware: mockPaymentMiddleware,
+    });
+
+    const srv = await startTestServer(app);
+    try {
+      const first = await fetch(`${srv.baseUrl}/links`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          recipient: RECIPIENT,
+          amount: "5",
+          paymentId: "ld_deadbeefdeadbeef",
+        }),
+      });
+      assert.equal(first.status, 201);
+
+      const hijack = await fetch(`${srv.baseUrl}/links`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          recipient: OTHER_RECIPIENT,
+          amount: "5",
+          paymentId: "ld_deadbeefdeadbeef",
+        }),
+      });
+      assert.equal(hijack.status, 409);
+      const body = await hijack.json();
+      assert.equal(body.code, "LINK_ID_EXISTS");
+
+      const check = await fetch(`${srv.baseUrl}/links/ld_deadbeefdeadbeef`);
+      const checkBody = await check.json();
+      assert.equal(checkBody.recipient, RECIPIENT);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("fails closed with 502 when on-chain settlement verification fails", async () => {
+    const { app } = createApp({
+      fetchHumanPayments: async () => [],
+      verifySettlementTx: async () => ({ verifiedOnChain: false, createdAt: null }),
+      createPaymentMiddleware: mockPaymentMiddleware,
+    });
+
+    const srv = await startTestServer(app);
+    try {
+      const createRes = await fetch(`${srv.baseUrl}/links`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recipient: RECIPIENT, amount: "2", singleUse: true }),
+      });
+      const created = await createRes.json();
+
+      const payRes = await fetch(`${srv.baseUrl}/links/${created.id}/agent-resource`, {
+        headers: { "x-test-pay": "tx_unverified_1" },
+      });
+      assert.equal(payRes.status, 502);
+      const payBody = await payRes.json();
+      assert.equal(payBody.code, "SETTLEMENT_UNVERIFIED");
+
+      const statusRes = await fetch(`${srv.baseUrl}/links/${created.id}`);
+      const statusBody = await statusRes.json();
+      assert.equal(statusBody.status, "unpaid");
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("rejects overlapping concurrent settlements on a single-use link with 409", async () => {
+    let releaseFirst;
+    const gate = new Promise((r) => {
+      releaseFirst = r;
+    });
+    let enteredFirst;
+    const firstEntered = new Promise((r) => {
+      enteredFirst = r;
+    });
+
+    const { app } = createApp({
+      fetchHumanPayments: async () => [],
+      verifySettlementTx: async () => ({ verifiedOnChain: true, createdAt: 1_700_000_000 }),
+      createPaymentMiddleware: (_link, _routeKey, _price) => async (req, res, next) => {
+        enteredFirst();
+        await gate;
+        const payload = Buffer.from(
+          JSON.stringify({ transaction: String(req.headers["x-test-pay"] || "tx_race_1") }),
+          "utf8"
+        ).toString("base64");
+        res.setHeader("x-payment-response", payload);
+        next();
+      },
+    });
+
+    const srv = await startTestServer(app);
+    try {
+      const createRes = await fetch(`${srv.baseUrl}/links`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recipient: RECIPIENT, amount: "4", singleUse: true }),
+      });
+      const created = await createRes.json();
+
+      const p1 = fetch(`${srv.baseUrl}/links/${created.id}/agent-resource`, {
+        headers: { "x-test-pay": "tx_race_1" },
+      });
+      await firstEntered;
+
+      const r2 = await fetch(`${srv.baseUrl}/links/${created.id}/agent-resource`, {
+        headers: { "x-test-pay": "tx_race_2" },
+      });
+      assert.equal(r2.status, 409);
+      const r2Body = await r2.json();
+      assert.equal(r2Body.code, "LINK_SETTLEMENT_IN_PROGRESS");
+
+      releaseFirst();
+      const r1 = await p1;
+      assert.equal(r1.status, 200);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("enforces maxLinks registry capacity with HTTP 429", async () => {
+    const { app } = createApp({
+      maxLinks: 2,
+      fetchHumanPayments: async () => [],
+      verifySettlementTx: async () => ({ verifiedOnChain: true, createdAt: 1_700_000_000 }),
+      createPaymentMiddleware: mockPaymentMiddleware,
+    });
+
+    const srv = await startTestServer(app);
+    try {
+      const r1 = await fetch(`${srv.baseUrl}/links`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recipient: RECIPIENT, amount: "1" }),
+      });
+      const r2 = await fetch(`${srv.baseUrl}/links`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recipient: RECIPIENT, amount: "2" }),
+      });
+      const r3 = await fetch(`${srv.baseUrl}/links`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recipient: RECIPIENT, amount: "3" }),
+      });
+      assert.equal(r1.status, 201);
+      assert.equal(r2.status, 201);
+      assert.equal(r3.status, 429);
+      const body = await r3.json();
+      assert.equal(body.code, "REGISTRY_FULL");
+    } finally {
+      await srv.close();
+    }
+  });
 });

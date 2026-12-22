@@ -103,7 +103,10 @@
                 {
                   "u64": "1700003600"
                 },
-                "void"
+                "void",
+                {
+                  "bool": true
+                }
               ]
             }
           },
@@ -284,6 +287,14 @@
                   },
                   {
                     "key": {
+                      "symbol": "single_use_only"
+                    },
+                    "val": {
+                      "bool": true
+                    }
+                  },
+                  {
+                    "key": {
                       "symbol": "spent"
                     },
                     "val": {
@@ -317,6 +328,12 @@
                 "vec": [
                   {
                     "symbol": "LinkPaid"
+                  },
+                  {
+                    "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"
+                  },
+                  {
+                    "address": "CACMVW2KK4H5FZDFF2AUCAKQTEJMZZWJUIZF23XMRVYQBSXYLHZ6BKWN"
                   },
                   {
                     "string": "ld_00000000000000bb"

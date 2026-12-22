@@ -15,10 +15,9 @@
   should be small, working, and verifiable.
 - **Standalone project.** No dependency on any sibling codebase and no
   database as source of truth (no Mongo/Postgres coupling). Builds and
-  runs secret-free for judges (`npm test`, `npm run demo`, and preview
-  mode in the web app). Production web login uses Privy email auth with
-  embedded Stellar wallets, verified via Privy's per-app JWKS (no server
-  secret required).
+  runs secret-free for judges (`npm test`, `npm run demo`,
+  `npm run demo:delegation`, and the web app with native Passkey Smart
+  Accounts + zero-secret testnet fee-sponsoring relayer).
 
 ---
 
@@ -72,7 +71,7 @@ Product invariants (also codified in [`rules.md`](./rules.md)):
 | Facilitator (testnet) | OpenZeppelin channels facilitator `https://channels.openzeppelin.com/x402/testnet` (needs a free `OZ_API_KEY` the *operator* generates) |
 | Facilitator (reference) | `stellar/x402-stellar` on GitHub |
 | Client signing | Agent signs Soroban authorization entries; facilitator submits. The client never hands its secret key to a server |
-| Human wallets | Web2-first invisible onboarding via Privy embedded Stellar wallet (Tier 2 signing, email login, silent testnet activation + USDC setup) and future Stellar passkey smart accounts; no manual browser extensions in the UI. A collapsible testnet demo-signer fallback stays available on `/pay/[id]` for judges |
+| Human wallets | Native Stellar Smart Accounts (`smart-account-kit` v0.11.1 + OpenZeppelin Soroban Smart Accounts v0.8.0, WASM `c514d35e...`, WebAuthn Verifier `CC7EKIHQ...`) with device passkeys and fee-sponsored transactions via `/api/smart-account/relay` (zero-secret Friendbot sponsor on testnet; optional `SMART_ACCOUNT_RELAYER_URL` / `OZ_API_KEY`). No browser extensions in the UI. A collapsible testnet demo-signer fallback stays available on `/pay/[id]` for judges |
 | Horizon / SDK quirks | Horizon payment records do not carry the memo (fetch the transaction record by hash). In `@stellar/stellar-sdk` v13, `page.next` is always a function, so paginate while `page.records.length === limit` |
 
 Validate mainnet facilitator reliability before claiming mainnet support.
@@ -86,7 +85,7 @@ Defined in [`packages/linkd-core/index.d.ts`](./packages/linkd-core/index.d.ts):
 interface PaymentLink {
   id: string;                // slug or paymentId (ld_...)
   paymentId: string;         // indexed memo id (ld_..., fits 28-char MEMO_TEXT)
-  recipient: string;         // G... address that receives funds
+  recipient: string;         // G... or C... address that receives funds
   assetCode: string;         // default "USDC" (or demo asset e.g. "LINKUSD")
   assetIssuer: string | null;
   amountStroops: bigint;     // 7-decimal integer stroops
@@ -126,24 +125,25 @@ packages/linkd-core/   @linkd/core (pure JS + index.d.ts, zero env reads, no net
 apps/web/              Next.js 15 (App Router), Geist only app-wide,
                        stark black/white tonal surfaces, emerald/neon green accents.
                        - /                Marketing-only landing page.
-                       - /login           Privy email login (or labelled preview mode).
+                       - /login           Passkey Smart Account create/sign-in (or labelled preview mode).
                        - /app             Gated creator workspace (collapsible sidebar):
-                                          Overview (USDC-only balance, silent testnet
-                                          activation + USDC setup, create link + QR/share),
-                                          Links ledger, Agents x402 studio, Activity,
-                                          Profile (Winkfold Alan Turing doodle avatar),
-                                          and Settings (dark mode + link defaults).
+                                          Overview (USDC-only balance for C... Smart Account,
+                                          create link + QR/share), Links ledger, Agents x402
+                                          studio, Activity, Profile (Winkfold Alan Turing
+                                          doodle avatar), and Settings (dark mode + defaults).
                        - /pay/[id]        Stateless Web2 checkout page (URL fragment
-                                          params), in-page email login + Linkd wallet
-                                          signing, collapsible testnet demo-signer
-                                          fallback, live Horizon status derivation.
-                       - /api/auth/privy  Verifies Privy ES256 JWT against per-app JWKS
-                                          (IPv4-first + retries, no app secret needed)
-                                          and sets httpOnly `linkd_party` gate cookie.
+                                          params), in-page Passkey Smart Account checkout,
+                                          collapsible testnet demo-signer fallback, live
+                                          Horizon + Soroban RPC status derivation.
+                       - /api/smart-account/relay Fee-sponsoring relayer proxy
+                                          (custom relayer, OZ Channels, or zero-secret
+                                          Friendbot-funded testnet sponsor).
+                       - /api/auth/session Verifies Smart Account (C...) existence on
+                                          Soroban RPC (or preview session) and sets httpOnly
+                                          `linkd_party` gate cookie.
                        - /api/auth/logout Clears gate cookie.
                        - /api/health      Health endpoint.
-                       - middleware.ts    Gates /app* when NEXT_PUBLIC_PRIVY_APP_ID is
-                                          set or LINKD_REQUIRE_AUTH=1.
+                       - middleware.ts    Gates /app* when LINKD_REQUIRE_AUTH=1.
 
 apps/api-x402/         Express x402 server on @x402/stellar v2 + OpenZeppelin facilitator.
                        - POST /links                  Creates a link and registers its
@@ -175,8 +175,9 @@ Hard engineering rules (see [`rules.md`](./rules.md) for the full list):
    - Tier 2: `npm run demo` (live Stellar testnet, zero secrets).
    - Tier 3: `apps/api-x402` live x402 agent leg (operator `OZ_API_KEY` +
      Circle testnet USDC).
-   - Tier 4: `apps/web` (`NEXT_PUBLIC_PRIVY_APP_ID` for real Privy auth,
-     or unset for labelled preview mode).
+   - Tier 4: `apps/web` (native Passkey Smart Accounts + zero-secret
+     testnet fee-sponsoring relayer; optional `SMART_ACCOUNT_RELAYER_URL`
+     or `OZ_API_KEY` for production channels sponsorship).
 5. **Only claim what a judge can verify.** Every address/tx hash in the
    README must resolve on Horizon testnet. Label anything simulated,
    mocked, or preview honestly in both UI and README.
@@ -188,9 +189,10 @@ Hard engineering rules (see [`rules.md`](./rules.md) for the full list):
       rules, `deriveStatus`, offline `node --test` suite
 - [x] `demo/testnet-demo.mjs`: one-command secret-free testnet demo
       (partial to paid derived from Horizon) with live tx hashes in README
-- [x] `apps/web`: marketing landing, Privy email login + JWKS gate +
-      embedded Stellar wallet, gated `/app` creator dashboard, stateless
-      create + `/pay/[id]` with Freighter/Varial and demo-signer fallback
+- [x] `apps/web`: marketing landing, Passkey Smart Account login +
+      Soroban RPC session gate, gated `/app` creator dashboard,
+      stateless create + `/pay/[id]` with passkey checkout and
+      collapsible demo-signer fallback
 - [x] `apps/api-x402`: per-link x402 agent endpoints on `@x402/stellar`
       + OpenZeppelin facilitator, plus `setup.js` and `client-demo.js`
 - [x] Repo hygiene: public repo, README Tiers 1 to 4, `.env.example`
@@ -206,12 +208,13 @@ Hard engineering rules (see [`rules.md`](./rules.md) for the full list):
 - [x] Wire web `/app` create-link flow and `/app/agents` live probe
       cleanly with `apps/api-x402` when configured, keeping stateless
       fallback intact
-- [x] **Phase 2 (differentiator):** built, unit-tested, and deployed
-      non-custodial Soroban `LinkdAgentAllowance` contract on Stellar
-      testnet (`CAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QGBA`)
-      with live one-command testnet demo (`npm run demo:delegation`)
-      proving capped settlement plus on-chain over-cap, duplicate, and
-      revocation rejections
+- [x] **Phase 2 (differentiator):** built, unit-tested (5/5), and deployed
+      hardened non-custodial Soroban `LinkdAgentAllowance` contract on Stellar
+      testnet (`CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX`)
+      with scoped `(recipient, token, payment_id)` replay keys, payer-enforced
+      `single_use_only`, and live testnet verification (`npm run demo:delegation`)
+      proving capped settlement plus on-chain over-cap (`#7`) and replay (`#10`)
+      rejections
 - [ ] Optional: verify Tier 3 live OpenZeppelin facilitator x402 run
       with operator `OZ_API_KEY` + Circle testnet USDC and record tx hash
 - [ ] Optional demo video recorded before Dec 29 submission

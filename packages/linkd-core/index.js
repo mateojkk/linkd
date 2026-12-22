@@ -65,7 +65,7 @@ function formatTokenAmount(stroops) {
 /* Addresses                                                           */
 /* ------------------------------------------------------------------ */
 
-const STELLAR_ADDRESS_RE = /^G[A-Z2-7]{55}$/;
+const STELLAR_ADDRESS_RE = /^[GC][A-Z2-7]{55}$/;
 
 function isValidStellarAddress(value) {
   return typeof value === "string" && STELLAR_ADDRESS_RE.test(value);
@@ -95,7 +95,7 @@ function assertPaymentId(value) {
  * Create a payment link.
  *
  * @param {object} input
- * @param {string} input.recipient  G... receiving address
+ * @param {string} input.recipient  G... or C... receiving address
  * @param {bigint|string} input.amount  stroops (bigint) or decimal string
  * @param {string} [input.assetCode]  e.g. "USDC" (default)
  * @param {string|null} [input.assetIssuer] issuer G...; null = any issuer's
@@ -123,7 +123,7 @@ function createLink({
   now = Math.floor(Date.now() / 1000),
 }) {
   if (!isValidStellarAddress(recipient)) {
-    fail("INVALID_ADDRESS", `recipient must be a Stellar G... address, got ${JSON.stringify(recipient)}`);
+    fail("INVALID_ADDRESS", `recipient must be a Stellar G... or C... address, got ${JSON.stringify(recipient)}`);
   }
   const amountStroops = typeof amount === "string" ? parseTokenAmount(amount) : amount;
   if (typeof amountStroops !== "bigint") {

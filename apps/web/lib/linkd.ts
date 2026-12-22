@@ -1,25 +1,31 @@
-// Browser helpers: stateless Linkd links.
+// Browser helpers: stateless Linkd links supporting both Soroban Smart Accounts
+// (C...) and classic Stellar accounts (G...).
 //
 // A link's parameters travel in the URL fragment (#...) so there is no
 // server registry and nothing to go wrong server-side. The fragment is
 // base64url(JSON(linkParams)). Payment completion is NEVER encoded in
-// the URL, it is derived from Horizon records (see deriveStatus over
-// @linkd/core), so a shared/tampered URL cannot fake a "paid" state:
-// tampering with recipient/amount changes what the payer is asked to
-// sign, which the pay page always displays in full before signing.
+// the URL, it is derived from Stellar Horizon and Soroban RPC records
+// (see deriveStatus over @linkd/core), so a shared/tampered URL cannot
+// fake a "paid" state.
 
 import {
-  Horizon,
-  Keypair,
-  Networks,
-  TransactionBuilder,
-  Operation,
+  Account,
+  Address,
   Asset,
   BASE_FEE,
+  Contract,
+  Horizon,
+  Keypair,
   Memo,
+  Networks,
+  Operation,
+  TransactionBuilder,
+  nativeToScVal,
+  rpc,
+  scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
-import { parseTokenAmount, deriveStatus } from "@linkd/core";
+import { parseTokenAmount, formatTokenAmount, deriveStatus } from "@linkd/core";
 
 export interface LinkParams {
   paymentId: string;
@@ -30,6 +36,54 @@ export interface LinkParams {
   description: string;
   expiresAt: number | null;
   singleUse: boolean;
+}
+
+/** Circle USDC issuer on Stellar testnet (classic asset). */
+export const TESTNET_USDC_ISSUER =
+  "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+
+/** Stellar Asset Contract (SAC) for testnet USDC. */
+export const TESTNET_USDC_CONTRACT =
+  process.env.NEXT_PUBLIC_USDC_CONTRACT ||
+  "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+
+/** Stellar Asset Contract (SAC) for native XLM on testnet. */
+export const TESTNET_NATIVE_CONTRACT =
+  "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+
+const HORIZON_URL =
+  process.env.NEXT_PUBLIC_STELLAR_HORIZON || "https://horizon-testnet.stellar.org";
+
+const RPC_URL =
+  process.env.NEXT_PUBLIC_STELLAR_RPC || "https://soroban-testnet.stellar.org";
+
+const NETWORK_PASSPHRASE =
+  process.env.NEXT_PUBLIC_STELLAR_NETWORK === "stellar:pubnet"
+    ? Networks.PUBLIC
+    : Networks.TESTNET;
+
+const EXPLORER_BASE =
+  process.env.NEXT_PUBLIC_STELLAR_NETWORK === "stellar:pubnet"
+    ? "https://stellar.expert/explorer/public"
+    : "https://stellar.expert/explorer/testnet";
+
+const DUMMY_SOURCE_ACCOUNT =
+  "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+
+const horizon = new Horizon.Server(HORIZON_URL);
+const sorobanRpc = new rpc.Server(RPC_URL);
+
+export function isContractAddress(address: string): boolean {
+  return /^C[A-Z2-7]{55}$/.test(address);
+}
+
+export function explorerAddressUrl(address: string): string {
+  const kind = isContractAddress(address) ? "contract" : "account";
+  return `${EXPLORER_BASE}/${kind}/${address}`;
+}
+
+export function explorerTxUrl(txHash: string): string {
+  return `${EXPLORER_BASE}/tx/${txHash}`;
 }
 
 export function encodeLink(params: LinkParams): string {
@@ -67,74 +121,8 @@ export function linkToCoreLink(p: LinkParams) {
   };
 }
 
-const horizon = new Horizon.Server(
-  process.env.NEXT_PUBLIC_STELLAR_HORIZON || "https://horizon-testnet.stellar.org"
-);
-
-/** Fetch recipient payments from Horizon and normalize for @linkd/core. */
-export async function fetchLinkPayments(link: ReturnType<typeof linkToCoreLink>) {
-  const horizonBase =
-    process.env.NEXT_PUBLIC_STELLAR_HORIZON || "https://horizon-testnet.stellar.org";
-  // NOTE: Horizon payment records do NOT carry the memo, it lives on the
-  // transaction record, fetch it by hash for asset-matching payments.
-  const raw: Array<Record<string, unknown>> = [];
-  let page = await horizon.payments().forAccount(link.recipient).order("asc").limit(100).call();
-  const collect = (items: Array<Record<string, unknown>>) => {
-    for (const r of items) if (r.type === "payment") raw.push(r);
-  };
-  collect(page.records as unknown as Array<Record<string, unknown>>);
-  // NOTE: in stellar-sdk v13 `page.next` is a method, always truthy -
-  // page existence is signaled by a full page of records instead.
-  while (page.records.length === 100) {
-    page = await page.next();
-    collect(page.records as unknown as Array<Record<string, unknown>>);
-  }
-
-  const records: Array<{
-    memo: string;
-    to: string;
-    assetCode: string;
-    assetIssuer: string;
-    amountStroops: bigint;
-    txHash: string;
-    createdAt: number;
-    successful: boolean;
-  }> = [];
-  for (const r of raw) {
-    const candidate =
-      r.asset_code === link.assetCode &&
-      (!link.assetIssuer || r.asset_issuer === link.assetIssuer) &&
-      r.to === link.recipient;
-    let memo = "";
-    if (candidate) {
-      const txRes = await fetch(`${horizonBase}/transactions/${r.transaction_hash as string}`);
-      if (txRes.ok) memo = (((await txRes.json()) as Record<string, unknown>).memo as string) || "";
-    }
-    records.push({
-      memo,
-      to: r.to as string,
-      assetCode: r.asset_code as string,
-      assetIssuer: r.asset_issuer as string,
-      amountStroops: parseTokenAmount(r.amount as string),
-      txHash: r.transaction_hash as string,
-      createdAt: Math.floor(new Date(r.created_at as string).getTime() / 1000),
-      successful: true,
-    });
-  }
-  return records;
-}
-
-export async function deriveLinkStatusFromChain(p: LinkParams) {
-  const link = linkToCoreLink(p);
-  const payments = await fetchLinkPayments(link);
-  return deriveStatus(link, payments);
-}
-
-/** Circle USDC issuer on Stellar testnet (classic asset). */
-export const TESTNET_USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
-
 /**
- * Resolve the asset for a link. USDC links default to the Circle
+ * Resolve the classic Asset for a link. USDC links default to the Circle
  * testnet issuer, falling back to a native asset here would pay XLM
  * instead of USDC, so a missing issuer for non-USDC assets is an error.
  */
@@ -149,11 +137,319 @@ export function resolveLinkAsset(link: LinkParams): Asset {
   return new Asset(link.assetCode, issuer);
 }
 
+/** Resolve the SEP-41 SAC contract ID for a link's asset. */
+export function resolveLinkTokenContract(link: Pick<LinkParams, "assetCode" | "assetIssuer">): string {
+  if (
+    link.assetCode === "USDC" &&
+    (!link.assetIssuer || link.assetIssuer === TESTNET_USDC_ISSUER)
+  ) {
+    return TESTNET_USDC_CONTRACT;
+  }
+  const issuer = link.assetIssuer;
+  if (!issuer) {
+    throw new Error(
+      `Link asset ${link.assetCode} has no issuer, cannot derive token contract ID.`
+    );
+  }
+  return new Asset(link.assetCode, issuer).contractId(NETWORK_PASSPHRASE);
+}
+
+const MAX_MEMO_CACHE = 500;
+const MAX_HORIZON_PAGES = 5;
+const txMemoCache = new Map<string, string>();
+
+async function fetchTxMemo(txHash: string): Promise<string> {
+  if (txMemoCache.has(txHash)) return txMemoCache.get(txHash) || "";
+  try {
+    const res = await fetch(`${HORIZON_URL}/transactions/${txHash}`);
+    if (!res.ok) return "";
+    const json = (await res.json()) as Record<string, unknown>;
+    const memo = typeof json.memo === "string" ? json.memo : "";
+    if (txMemoCache.size >= MAX_MEMO_CACHE) {
+      const oldest = txMemoCache.keys().next().value;
+      if (oldest !== undefined) txMemoCache.delete(oldest);
+    }
+    txMemoCache.set(txHash, memo);
+    return memo;
+  } catch {
+    return "";
+  }
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  async function worker() {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      results[idx] = await fn(items[idx]);
+    }
+  }
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => worker());
+  await Promise.all(workers);
+  return results;
+}
+
+interface ParsedTransferEvent {
+  from: string;
+  to: string;
+  amountStroops: bigint;
+  txHash: string;
+  createdAt: number;
+}
+
+function extractTransferAmount(rawVal: unknown): bigint | null {
+  if (typeof rawVal === "bigint") return rawVal;
+  if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
+    return BigInt(Math.trunc(rawVal));
+  }
+  if (typeof rawVal === "string" && /^\d+$/.test(rawVal)) {
+    return BigInt(rawVal);
+  }
+  if (rawVal && typeof rawVal === "object" && "amount" in rawVal) {
+    return extractTransferAmount((rawVal as { amount: unknown }).amount);
+  }
+  return null;
+}
+
+function decodeTopicString(scVal: xdr.ScVal): string | null {
+  try {
+    const native = scValToNative(scVal);
+    return typeof native === "string" ? native : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Pay a link from the browser with a **testnet-only demo secret**.
+ * Query recent Soroban SAC `transfer` events for a token contract.
+ * Filters by `to === recipient` when provided, or either `from` / `to`
+ * matching `directionAddress`.
+ */
+async function fetchSorobanTransferEvents(params: {
+  tokenContract: string;
+  recipient?: string;
+  directionAddress?: string;
+  limit?: number;
+}): Promise<ParsedTransferEvent[]> {
+  try {
+    const latest = await sorobanRpc.getLatestLedger();
+    // Scan up to ~7 days of ledgers (clamped to the RPC node's oldest retained ledger).
+    let startLedger = Math.max(1, latest.sequence - 17280);
+    try {
+      const health = await sorobanRpc.getHealth();
+      if ("oldestLedger" in health && typeof health.oldestLedger === "number" && health.oldestLedger > 0) {
+        startLedger = Math.max(health.oldestLedger, latest.sequence - 120_960);
+      }
+    } catch {
+      // Fallback to ~24h window when getHealth is unavailable.
+    }
+    const transferTopic = xdr.ScVal.scvSymbol("transfer").toXDR("base64");
+
+    const filters: rpc.Api.EventFilter[] = [];
+    if (params.recipient) {
+      filters.push({
+        type: "contract",
+        contractIds: [params.tokenContract],
+        topics: [[transferTopic, "*", new Address(params.recipient).toScVal().toXDR("base64"), "*"]],
+      });
+      // Fallback wildcard topic filter in case RPC uses 3-topic event shape (transfer, from, to).
+      filters.push({
+        type: "contract",
+        contractIds: [params.tokenContract],
+        topics: [[transferTopic, "*", new Address(params.recipient).toScVal().toXDR("base64")]],
+      });
+    } else if (params.directionAddress) {
+      const addrXdr = new Address(params.directionAddress).toScVal().toXDR("base64");
+      filters.push({
+        type: "contract",
+        contractIds: [params.tokenContract],
+        topics: [[transferTopic, "*", addrXdr, "*"]],
+      });
+      filters.push({
+        type: "contract",
+        contractIds: [params.tokenContract],
+        topics: [[transferTopic, addrXdr, "*", "*"]],
+      });
+    } else {
+      return [];
+    }
+
+    const res = await sorobanRpc.getEvents({
+      startLedger,
+      filters,
+      limit: params.limit ?? 100,
+    });
+
+    const seen = new Set<string>();
+    const out: ParsedTransferEvent[] = [];
+
+    for (const ev of res.events || []) {
+      const dedupeKey = `${ev.txHash}:${ev.id}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      if (!ev.topic || ev.topic.length < 3) continue;
+      const from = decodeTopicString(ev.topic[1]);
+      const to = decodeTopicString(ev.topic[2]);
+      if (!from || !to) continue;
+
+      if (params.recipient && to !== params.recipient) continue;
+      if (
+        params.directionAddress &&
+        from !== params.directionAddress &&
+        to !== params.directionAddress
+      ) {
+        continue;
+      }
+
+      let amountStroops: bigint | null = null;
+      try {
+        const valueNative = scValToNative(ev.value);
+        amountStroops = extractTransferAmount(valueNative);
+      } catch {
+        amountStroops = null;
+      }
+      if (amountStroops === null || amountStroops <= 0n) continue;
+
+      const createdAt = Math.floor(new Date(ev.ledgerClosedAt).getTime() / 1000);
+      out.push({
+        from,
+        to,
+        amountStroops,
+        txHash: ev.txHash,
+        createdAt: Number.isFinite(createdAt) ? createdAt : 0,
+      });
+    }
+
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+type NormalizedPayment = {
+  memo: string;
+  to: string;
+  assetCode: string;
+  assetIssuer: string;
+  amountStroops: bigint;
+  txHash: string;
+  createdAt: number;
+  successful: boolean;
+};
+
+/** Fetch recipient payments from Horizon and/or Soroban RPC for @linkd/core. */
+export async function fetchLinkPayments(
+  link: ReturnType<typeof linkToCoreLink>
+): Promise<NormalizedPayment[]> {
+  const records: NormalizedPayment[] = [];
+  const seenHashes = new Set<string>();
+
+  // 1. Classic Horizon payments (only valid for G... recipients).
+  if (!isContractAddress(link.recipient)) {
+    const raw: Array<Record<string, unknown>> = [];
+    try {
+      let page = await horizon
+        .payments()
+        .forAccount(link.recipient)
+        .order("asc")
+        .limit(100)
+        .call();
+      const collect = (items: Array<Record<string, unknown>>) => {
+        for (const r of items) if (r.type === "payment") raw.push(r);
+      };
+      collect(page.records as unknown as Array<Record<string, unknown>>);
+      let pages = 1;
+      while (page.records.length === 100 && pages < MAX_HORIZON_PAGES) {
+        page = await page.next();
+        pages++;
+        collect(page.records as unknown as Array<Record<string, unknown>>);
+      }
+    } catch {
+      // Unfunded classic account: 0 classic payments.
+    }
+
+    const candidates = raw.filter(
+      (r) =>
+        r.asset_code === link.assetCode &&
+        (!link.assetIssuer || r.asset_issuer === link.assetIssuer) &&
+        r.to === link.recipient
+    );
+    const memos = await mapWithConcurrency(candidates, 5, (r) =>
+      fetchTxMemo(r.transaction_hash as string)
+    );
+    const memoByHash = new Map<string, string>();
+    candidates.forEach((r, i) => memoByHash.set(r.transaction_hash as string, memos[i]));
+
+    for (const r of raw) {
+      const txHash = r.transaction_hash as string;
+      const memo = memoByHash.get(txHash) || "";
+      seenHashes.add(txHash);
+      records.push({
+        memo,
+        to: r.to as string,
+        assetCode: r.asset_code as string,
+        assetIssuer: (r.asset_issuer as string) || "",
+        amountStroops: parseTokenAmount(r.amount as string),
+        txHash,
+        createdAt: Math.floor(new Date(r.created_at as string).getTime() / 1000),
+        successful: true,
+      });
+    }
+  }
+
+  // 2. Soroban SAC transfer events (covers Smart Account C... recipients AND
+  // Smart Account payers settling classic G... recipients).
+  try {
+    const tokenContract = resolveLinkTokenContract({
+      assetCode: link.assetCode,
+      assetIssuer: link.assetIssuer,
+    });
+    const events = await fetchSorobanTransferEvents({
+      tokenContract,
+      recipient: link.recipient,
+      limit: 100,
+    });
+    const freshEvents = events.filter((ev) => {
+      if (seenHashes.has(ev.txHash)) return false;
+      seenHashes.add(ev.txHash);
+      return true;
+    });
+    const eventMemos = await mapWithConcurrency(freshEvents, 5, (ev) => fetchTxMemo(ev.txHash));
+    freshEvents.forEach((ev, idx) => {
+      records.push({
+        memo: eventMemos[idx],
+        to: ev.to,
+        assetCode: link.assetCode,
+        assetIssuer: link.assetIssuer || (link.assetCode === "USDC" ? TESTNET_USDC_ISSUER : ""),
+        amountStroops: ev.amountStroops,
+        txHash: ev.txHash,
+        createdAt: ev.createdAt,
+        successful: true,
+      });
+    });
+  } catch {
+    // Non-fatal: keep classic Horizon records when SAC lookup is unavailable.
+  }
+
+  return records;
+}
+
+export async function deriveLinkStatusFromChain(p: LinkParams) {
+  const link = linkToCoreLink(p);
+  const payments = await fetchLinkPayments(link);
+  return deriveStatus(link, payments);
+}
+
+/**
+ * Pay a link from the browser with a **testnet-only demo secret** (G... keypair).
  * The secret is used in-memory to sign and is never sent anywhere.
- * Production payments use the payer's wallet (Freighter/Varial) -
- * see AGENTS.md §2/§5. Never enter a mainnet secret in this form.
+ * Supports both Soroban Smart Account (C...) and classic (G...) recipients.
  */
 export async function payWithDemoSecret(params: {
   secret: string;
@@ -161,17 +457,75 @@ export async function payWithDemoSecret(params: {
   amount: string; // decimal string to pay now (<= remaining)
 }) {
   const keypair = Keypair.fromSecret(params.secret);
+  const payAmount = params.amount.trim();
+
+  if (isContractAddress(params.link.recipient)) {
+    const tokenContractId = resolveLinkTokenContract(params.link);
+    const tokenContract = new Contract(tokenContractId);
+    const account = await sorobanRpc.getAccount(keypair.publicKey());
+    const amountStroops = parseTokenAmount(payAmount);
+
+    const tx = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: NETWORK_PASSPHRASE,
+    })
+      .addOperation(
+        tokenContract.call(
+          "transfer",
+          new Address(keypair.publicKey()).toScVal(),
+          new Address(params.link.recipient).toScVal(),
+          nativeToScVal(amountStroops, { type: "i128" })
+        )
+      )
+      .addMemo(Memo.text(params.link.paymentId))
+      .setTimeout(120)
+      .build();
+
+    const prepared = await sorobanRpc.prepareTransaction(tx);
+    prepared.sign(keypair);
+    const sendRes = await sorobanRpc.sendTransaction(prepared);
+    if (sendRes.status === "ERROR" || sendRes.status === "TRY_AGAIN_LATER") {
+      throw new Error(`Soroban transfer rejected (${sendRes.status})`);
+    }
+    // Wait briefly for ledger inclusion so refresh sees the payment immediately.
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      try {
+        const res = await fetch(RPC_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "getTransaction",
+            params: { hash: sendRes.hash },
+          }),
+        });
+        const json = (await res.json()) as { result?: { status?: string } };
+        if (json.result?.status === "SUCCESS") {
+          return { hash: sendRes.hash };
+        }
+        if (json.result?.status === "FAILED") {
+          throw new Error(`Soroban transfer failed on-chain (${sendRes.hash})`);
+        }
+      } catch (e) {
+        if (e instanceof Error && e.message.includes("failed on-chain")) throw e;
+      }
+    }
+    return { hash: sendRes.hash };
+  }
+
   const asset = resolveLinkAsset(params.link);
   const account = await horizon.loadAccount(keypair.publicKey());
   const tx = new TransactionBuilder(account, {
     fee: BASE_FEE,
-    networkPassphrase: Networks.TESTNET,
+    networkPassphrase: NETWORK_PASSPHRASE,
   })
     .addOperation(
       Operation.payment({
         destination: params.link.recipient,
         asset,
-        amount: params.link.amount,
+        amount: payAmount,
       })
     )
     .addMemo(Memo.text(params.link.paymentId))
@@ -182,59 +536,61 @@ export async function payWithDemoSecret(params: {
 }
 
 /* ------------------------------------------------------------------ */
-/* Freighter / Varial wallet                                           */
+/* Account data (balances & recent payments for C... and G...)         */
 /* ------------------------------------------------------------------ */
 
-function freighterErrorMessage(error: unknown): string {
-  if (error && typeof error === "object" && "message" in error) {
-    return String((error as { message: unknown }).message);
-  }
-  return JSON.stringify(error);
+export interface AssetBalance {
+  code: string;
+  issuer: string | null;
+  balance: string;
 }
 
-async function freighter() {
-  // Loaded lazily: the package touches browser extension globals.
-  return import("@stellar/freighter-api");
-}
-
-/** True when the Freighter/Varial extension is installed. */
-export async function walletIsInstalled(): Promise<boolean> {
+/** Read a SEP-41 token balance for any C... or G... holder via Soroban RPC simulation. */
+export async function getSorobanTokenBalance(
+  holderAddress: string,
+  tokenContractId: string
+): Promise<string> {
   try {
-    const f = await freighter();
-    const res = await f.isConnected();
-    return !res.error && res.isConnected;
+    const token = new Contract(tokenContractId);
+    const dummy = new Account(DUMMY_SOURCE_ACCOUNT, "0");
+    const tx = new TransactionBuilder(dummy, {
+      fee: BASE_FEE,
+      networkPassphrase: NETWORK_PASSPHRASE,
+    })
+      .addOperation(token.call("balance", new Address(holderAddress).toScVal()))
+      .setTimeout(30)
+      .build();
+
+    const sim = await sorobanRpc.simulateTransaction(tx);
+    if (!rpc.Api.isSimulationSuccess(sim) || !sim.result?.retval) {
+      return "0";
+    }
+    const native = scValToNative(sim.result.retval);
+    const raw =
+      typeof native === "bigint"
+        ? native
+        : typeof native === "number" || typeof native === "string"
+          ? BigInt(native)
+          : 0n;
+    return formatTokenAmount(raw < 0n ? 0n : raw);
   } catch {
-    return false;
+    return "0";
   }
 }
 
-/** Connect (request access) and return the wallet's G... address. */
-export async function walletConnect(): Promise<string> {
-  const f = await freighter();
-  const res = await f.requestAccess();
-  if (res.error) throw new Error(freighterErrorMessage(res.error));
-  if (!res.address) throw new Error("Wallet did not return an address (access denied?).");
-  return res.address;
-}
-
-/** Currently-allowed wallet address, or null if not connected/allowed. */
-export async function walletAllowedAddress(): Promise<string | null> {
-  try {
-    const f = await freighter();
-    const res = await f.getAddress();
-    if (res.error || !res.address) return null;
-    return res.address;
-  } catch {
-    return null;
-  }
-}
-
-/** Classic asset balance string, or null when no trustline exists. */
+/** Classic or Smart Account asset balance string, or null when missing. */
 export async function getAssetBalance(
   address: string,
   assetCode: string,
   assetIssuer: string
 ): Promise<string | null> {
+  if (isContractAddress(address)) {
+    const tokenContract =
+      assetCode === "USDC" && assetIssuer === TESTNET_USDC_ISSUER
+        ? TESTNET_USDC_CONTRACT
+        : new Asset(assetCode, assetIssuer).contractId(NETWORK_PASSPHRASE);
+    return getSorobanTokenBalance(address, tokenContract);
+  }
   const account = await horizon.loadAccount(address);
   const balance = account.balances.find(
     (b) =>
@@ -246,163 +602,17 @@ export async function getAssetBalance(
   return balance ? balance.balance : null;
 }
 
-async function buildSignSubmitWithWallet(params: {
-  address: string;
-  buildOperation: (builder: TransactionBuilder) => TransactionBuilder;
-  memoText?: string;
-}) {
-  const f = await freighter();
-  const account = await horizon.loadAccount(params.address);
-  const builder = new TransactionBuilder(account, {
-    fee: BASE_FEE,
-    networkPassphrase: Networks.TESTNET,
-  });
-  params.buildOperation(builder);
-  if (params.memoText) builder.addMemo(Memo.text(params.memoText));
-  const tx = builder.setTimeout(180).build();
-
-  const signed = await f.signTransaction(tx.toXDR(), {
-    networkPassphrase: Networks.TESTNET,
-    address: params.address,
-  });
-  if (signed.error) throw new Error(freighterErrorMessage(signed.error));
-  const signedTx = TransactionBuilder.fromXDR(signed.signedTxXdr, Networks.TESTNET);
-  return horizon.submitTransaction(signedTx);
-}
-
-/** Pay a link with the connected wallet (wallet signs in-extension). */
-export async function payWithWallet(params: {
-  address: string;
-  link: LinkParams;
-  amount: string;
-}) {
-  const asset = resolveLinkAsset(params.link);
-  return buildSignSubmitWithWallet({
-    address: params.address,
-    memoText: params.link.paymentId,
-    buildOperation: (builder) =>
-      builder.addOperation(
-        Operation.payment({
-          destination: params.link.recipient,
-          asset,
-          amount: params.link.amount,
-        })
-      ),
-  });
-}
-
-/** Add a trustline for the link asset, signed by the connected wallet. */
-export async function addTrustlineWithWallet(params: {
-  address: string;
-  link: LinkParams;
-}) {
-  const asset = resolveLinkAsset(params.link);
-  return buildSignSubmitWithWallet({
-    address: params.address,
-    buildOperation: (builder) =>
-      builder.addOperation(
-        Operation.changeTrust({ asset, limit: "1000000000" })
-      ),
-  });
-}
-
-/* ------------------------------------------------------------------ */
-/* Privy embedded Stellar wallet (Tier 2: sign, Linkd broadcasts)      */
-/* ------------------------------------------------------------------ */
-
-/** Hex-encode a Stellar transaction hash as a 0x-prefixed string. */
-export function txHashHex(tx: { hash(): Uint8Array }): `0x${string}` {
-  const bytes = new Uint8Array(tx.hash());
-  let hex = "0x";
-  for (const b of bytes) hex += b.toString(16).padStart(2, "0");
-  return hex as `0x${string}`;
-}
-
-/** Attach an Ed25519 signature (hex, 0x-prefixed or not) to a transaction. */
-export function attachSignature(
-  tx: { signatures: unknown[] },
-  address: string,
-  signatureHex: string
-): void {
-  const clean = signatureHex.startsWith("0x") ? signatureHex.slice(2) : signatureHex;
-  const signature = Buffer.from(clean, "hex");
-  const hint = Keypair.fromPublicKey(address).signatureHint();
-  (tx.signatures as unknown[]).push(
-    new xdr.DecoratedSignature({ hint, signature })
-  );
-}
-
-export type SignHashFn = (hash: `0x${string}`) => Promise<string>;
-
-async function buildAndSubmitWithSigner(params: {
-  address: string;
-  buildOperation: (builder: TransactionBuilder) => TransactionBuilder;
-  memoText?: string;
-  signHash: SignHashFn;
-}) {
-  const account = await horizon.loadAccount(params.address);
-  const builder = new TransactionBuilder(account, {
-    fee: BASE_FEE,
-    networkPassphrase: Networks.TESTNET,
-  });
-  params.buildOperation(builder);
-  if (params.memoText) builder.addMemo(Memo.text(params.memoText));
-  const tx = builder.setTimeout(180).build();
-
-  const signature = await params.signHash(txHashHex(tx));
-  attachSignature(tx as unknown as { signatures: unknown[] }, params.address, signature);
-  return horizon.submitTransaction(tx);
-}
-
-/** Pay a link with the Linkd (Privy embedded Stellar) wallet. */
-export async function payWithPrivySigner(params: {
-  address: string;
-  link: LinkParams;
-  amount: string;
-  signHash: SignHashFn;
-}) {
-  const asset = resolveLinkAsset(params.link);
-  return buildAndSubmitWithSigner({
-    address: params.address,
-    signHash: params.signHash,
-    memoText: params.link.paymentId,
-    buildOperation: (builder) =>
-      builder.addOperation(
-        Operation.payment({
-          destination: params.link.recipient,
-          asset,
-          amount: params.link.amount,
-        })
-      ),
-  });
-}
-
-/** Add a trustline for the link asset, signed by the Linkd wallet. */
-export async function addTrustlineWithPrivySigner(params: {
-  address: string;
-  link: LinkParams;
-  signHash: SignHashFn;
-}) {
-  const asset = resolveLinkAsset(params.link);
-  return buildAndSubmitWithSigner({
-    address: params.address,
-    signHash: params.signHash,
-    buildOperation: (builder) =>
-      builder.addOperation(Operation.changeTrust({ asset, limit: "1000000000" })),
-  });
-}
-
-/* ------------------------------------------------------------------ */
-/* Account data (balances, recent payments, testnet funding)           */
-/* ------------------------------------------------------------------ */
-
-export interface AssetBalance {
-  code: string;
-  issuer: string | null;
-  balance: string;
-}
-
 export async function getAccountBalances(address: string): Promise<AssetBalance[]> {
+  if (isContractAddress(address)) {
+    const [usdc, xlm] = await Promise.all([
+      getSorobanTokenBalance(address, TESTNET_USDC_CONTRACT),
+      getSorobanTokenBalance(address, TESTNET_NATIVE_CONTRACT),
+    ]);
+    return [
+      { code: "USDC", issuer: TESTNET_USDC_ISSUER, balance: usdc },
+      { code: "XLM", issuer: null, balance: xlm },
+    ];
+  }
   const account = await horizon.loadAccount(address);
   return account.balances.map((b) => {
     if ("asset_code" in b) {
@@ -410,12 +620,6 @@ export async function getAccountBalances(address: string): Promise<AssetBalance[
     }
     return { code: "XLM", issuer: null, balance: b.balance };
   });
-}
-
-/** Fund a fresh testnet account with friendbot XLM (testnet only). */
-export async function fundWithFriendbot(address: string): Promise<void> {
-  const res = await fetch(`https://friendbot.stellar.org?addr=${address}`);
-  if (!res.ok) throw new Error(`Friendbot funding failed (${res.status})`);
 }
 
 export interface RecentPayment {
@@ -429,24 +633,41 @@ export interface RecentPayment {
   createdAt: number;
 }
 
-/** Latest payments (in + out) for an account, newest first, with memos. */
+/** Latest payments (in + out) for an account (C... or G...), newest first, with memos. */
 export async function getRecentPayments(
   address: string,
   limit = 10
 ): Promise<RecentPayment[]> {
-  const horizonBase =
-    process.env.NEXT_PUBLIC_STELLAR_HORIZON || "https://horizon-testnet.stellar.org";
+  if (isContractAddress(address)) {
+    const events = await fetchSorobanTransferEvents({
+      tokenContract: TESTNET_USDC_CONTRACT,
+      directionAddress: address,
+      limit: Math.max(limit * 2, 25),
+    });
+    const sorted = events.sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
+    const out: RecentPayment[] = [];
+    for (const ev of sorted) {
+      const memo = await fetchTxMemo(ev.txHash);
+      out.push({
+        direction: ev.to === address ? "in" : "out",
+        counterparty: ev.to === address ? ev.from : ev.to,
+        assetCode: "USDC",
+        assetIssuer: TESTNET_USDC_ISSUER,
+        amount: formatTokenAmount(ev.amountStroops),
+        memo,
+        txHash: ev.txHash,
+        createdAt: ev.createdAt,
+      });
+    }
+    return out;
+  }
+
   const page = await horizon.payments().forAccount(address).order("desc").limit(50).call();
   const out: RecentPayment[] = [];
   for (const r of page.records as unknown as Array<Record<string, unknown>>) {
     if (r.type !== "payment") continue;
-    let memo = "";
-    try {
-      const txRes = await fetch(`${horizonBase}/transactions/${r.transaction_hash as string}`);
-      if (txRes.ok) memo = (((await txRes.json()) as Record<string, unknown>).memo as string) || "";
-    } catch {
-      memo = "";
-    }
+    const txHash = r.transaction_hash as string;
+    const memo = await fetchTxMemo(txHash);
     const to = r.to as string;
     out.push({
       direction: to === address ? "in" : "out",
@@ -455,7 +676,7 @@ export async function getRecentPayments(
       assetIssuer: (r.asset_issuer as string) || null,
       amount: r.amount as string,
       memo,
-      txHash: r.transaction_hash as string,
+      txHash,
       createdAt: Math.floor(new Date(r.created_at as string).getTime() / 1000),
     });
     if (out.length >= limit) break;

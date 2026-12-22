@@ -96,8 +96,7 @@ export default function SettingsPage() {
   }
 
   async function handleSignOut() {
-    await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
-    session.logout();
+    await session.logout();
     router.push("/");
     router.refresh();
   }
@@ -226,7 +225,7 @@ export default function SettingsPage() {
             <div>
               <h2 className="panel-title">Settlement rail</h2>
               <p className="panel-sub">
-                Payments settle directly to your non-custodial Stellar account.
+                Payments settle directly to your non-custodial Passkey Smart Account on Stellar.
               </p>
             </div>
           </div>
@@ -241,9 +240,17 @@ export default function SettingsPage() {
               <span className="receipt-v">Stellar Testnet</span>
             </div>
             <div className="receipt-row">
+              <span className="receipt-k">Account type</span>
+              <span className="receipt-v">
+                {session.mode === "smart-account"
+                  ? "Passkey Smart Account (Soroban)"
+                  : "Preview session"}
+              </span>
+            </div>
+            <div className="receipt-row">
               <span className="receipt-k">Account status</span>
               <span className="receipt-v">
-                {walletAddress ? (usdcReady ? "Active" : "Activating...") : "Preview mode"}
+                {walletAddress ? (usdcReady ? "Active" : "Syncing...") : "Preview mode"}
               </span>
             </div>
             {walletAddress && (

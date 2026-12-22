@@ -32,12 +32,13 @@ rule first in this file, then make the change. No silent drift.
 8. **Landing is marketing only.** No app, no create form, and no fake
    product mock with invented data on the landing page. CTAs route
    into the gated app. The app lives in `/app` behind login.
-9. **Web2-first, zero manual wallets.** `/app` requires a session. Privy
-   email login (with automatic embedded Stellar wallets) or passkey smart
-   accounts is the production path. Never ask users to install browser
-   extensions (like Freighter), fund XLM gas, or manually enable
-   trustlines in the primary UI. Preview mode and developer testnet
-   fallbacks must be labelled honestly wherever they appear.
+9. **Web2-first, zero manual wallets.** `/app` uses native Stellar
+   Smart Accounts (`smart-account-kit` + WebAuthn passkeys) with
+   fee-sponsored transactions as the production path. Never ask users
+   to install browser extensions (like Freighter), fund XLM gas, or
+   manually enable trustlines in the primary UI. Preview mode and
+   developer testnet fallbacks must be labelled honestly wherever they
+   appear.
 
 ## Engineering
 

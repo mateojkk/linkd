@@ -4,7 +4,11 @@ import { useEffect, useState } from "react";
 import UserAvatar from "@/components/UserAvatar";
 import { AVATAR_COLORS, pickRandomAvatarColor } from "@/lib/avatar";
 import { loadUserProfile, saveUserProfile } from "@/lib/preferences";
-import { useWalletAccount, truncateAddress } from "@/lib/use-wallet";
+import {
+  useWalletAccount,
+  truncateAddress,
+  explorerAddressUrl,
+} from "@/lib/use-wallet";
 
 export default function ProfilePage() {
   const { session, walletAddress } = useWalletAccount({
@@ -83,7 +87,7 @@ export default function ProfilePage() {
               </div>
               <div className="small muted" style={{ marginTop: 2 }}>
                 {session.userLabel || "Signed in"} ·{" "}
-                {session.mode === "privy" ? "Email account" : "Preview mode"}
+                {session.mode === "smart-account" ? "Passkey Smart Account" : "Preview mode"}
               </div>
             </div>
             <button
@@ -157,13 +161,13 @@ export default function ProfilePage() {
           <div className="panel-head">
             <div>
               <h2 className="panel-title">Account</h2>
-              <p className="panel-sub">Your email login and automatic settlement account ID.</p>
+              <p className="panel-sub">Your passkey identity and non-custodial settlement contract ID.</p>
             </div>
           </div>
 
           <div className="receipt-box" style={{ margin: 0 }}>
             <div className="receipt-row">
-              <span className="receipt-k">Email</span>
+              <span className="receipt-k">Label</span>
               <span className="receipt-v">{session.userLabel || "Not set"}</span>
             </div>
             <div className="receipt-row">
@@ -185,7 +189,7 @@ export default function ProfilePage() {
                     <a
                       className="btn ghost xs-btn"
                       style={{ padding: "2px 6px", fontSize: 11, flexShrink: 0 }}
-                      href={`https://stellar.expert/explorer/testnet/account/${walletAddress}`}
+                      href={explorerAddressUrl(walletAddress)}
                       target="_blank"
                       rel="noreferrer"
                     >
@@ -194,7 +198,7 @@ export default function ProfilePage() {
                   </>
                 ) : (
                   <span className="muted">
-                    {session.mode === "privy" ? "Provisioning..." : "Preview mode"}
+                    {session.mode === "smart-account" ? "Connecting..." : "Preview mode"}
                   </span>
                 )}
               </span>

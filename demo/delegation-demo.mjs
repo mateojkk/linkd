@@ -46,7 +46,7 @@ try {
 const RPC_URL = process.env.STELLAR_RPC_URL || "https://soroban-testnet.stellar.org";
 const CONTRACT_ID =
   process.env.ALLOWANCE_CONTRACT_ID ||
-  "CAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QGBA";
+  "CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX";
 const TOKEN_CONTRACT_ID =
   process.env.TOKEN_CONTRACT_ID || Asset.native().contractId(Networks.TESTNET);
 
@@ -59,7 +59,7 @@ async function friendbot(address) {
       const res = await fetch(`https://friendbot.stellar.org?addr=${address}`, {
         signal: AbortSignal.timeout(15000),
       });
-      if (res.ok) return;
+      if (res.ok || res.status === 400) return;
       lastErr = new Error(`Friendbot failed for ${address}: ${res.status}`);
     } catch (err) {
       lastErr = err;
@@ -73,23 +73,28 @@ async function waitTx(hash) {
   // Use direct JSON-RPC getTransaction so Protocol 26+ TransactionMetaV4
   // responses work cleanly even on older @stellar/stellar-sdk v13 parsers.
   for (let i = 0; i < 30; i++) {
-    const res = await fetch(RPC_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "getTransaction",
-        params: { hash },
-      }),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      const tx = json.result;
-      if (tx?.status === "SUCCESS") return tx;
-      if (tx?.status === "FAILED") {
-        throw new Error(`Transaction ${hash} failed on-chain`);
+    try {
+      const res = await fetch(RPC_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "getTransaction",
+          params: { hash },
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        const tx = json.result;
+        if (tx?.status === "SUCCESS") return tx;
+        if (tx?.status === "FAILED") {
+          throw new Error(`Transaction ${hash} failed on-chain`);
+        }
       }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("failed on-chain")) throw err;
     }
     await new Promise((r) => setTimeout(r, 1500));
   }
@@ -175,7 +180,7 @@ async function main() {
   });
   console.log(`   approve tx: https://stellar.expert/explorer/testnet/tx/${approveTx.hash}`);
 
-  console.log("3) Payer grants on-chain agent allowance (25 total, 10 max/tx, 1h expiry)...");
+  console.log("3) Payer grants on-chain agent allowance (25 total, 10 max/tx, 1h expiry, single_use_only)...");
   const grantTx = await invokeContract({
     sourceKeypair: payer,
     contractId: CONTRACT_ID,
@@ -188,6 +193,7 @@ async function main() {
       nativeToScVal(maxPerTx, { type: "i128" }),
       nativeToScVal(expiresAt, { type: "u64" }),
       xdr.ScVal.scvVoid(), // Option<Address>::None
+      nativeToScVal(true, { type: "bool" }), // payer-enforced single_use_only
     ],
   });
   console.log(`   grant tx:   https://stellar.expert/explorer/testnet/tx/${grantTx.hash}\n`);
@@ -229,7 +235,7 @@ async function main() {
   });
   console.log(`   REJECTED on-chain as expected: ${errCap}\n`);
 
-  console.log(`6) Agent attempts duplicate single-use replay on ${paymentId1} -> must reject...`);
+  console.log(`6) Agent attempts duplicate single-use replay on ${paymentId1} (passing single_use=false) -> must reject...`);
   const errDup = await simulateExpectError({
     sourceKeypair: agent,
     contractId: CONTRACT_ID,
@@ -241,7 +247,7 @@ async function main() {
       new Address(recipient.publicKey()).toScVal(),
       nativeToScVal(5n * STROOPS_PER_TOKEN, { type: "i128" }),
       nativeToScVal(paymentId1, { type: "string" }),
-      nativeToScVal(true, { type: "bool" }),
+      nativeToScVal(false, { type: "bool" }),
     ],
   });
   console.log(`   REJECTED on-chain as expected: ${errDup}\n`);

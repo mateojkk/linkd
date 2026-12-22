@@ -79,10 +79,30 @@ describe("link creation", () => {
   });
 
   it("rejects bad recipients and non-positive amounts", () => {
+    const CONTRACT_RECIPIENT = "CAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QGBA";
     assert.throws(() => makeLink({ recipient: "not-an-address" }), (e) => e.code === "INVALID_ADDRESS");
+    assert.throws(() => makeLink({ recipient: "CAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QG" }), (e) => e.code === "INVALID_ADDRESS");
+    assert.throws(() => makeLink({ recipient: "XAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QGBA" }), (e) => e.code === "INVALID_ADDRESS");
     assert.throws(() => makeLink({ amount: "0" }), LinkdError);
     assert.equal(isValidStellarAddress(RECIPIENT), true);
+    assert.equal(isValidStellarAddress(CONTRACT_RECIPIENT), true);
     assert.equal(isValidStellarAddress("GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFL"), false);
+    assert.equal(isValidStellarAddress("CAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QG"), false);
+  });
+
+  it("supports Soroban smart account (C...) recipients through creation and derivation", () => {
+    const CONTRACT_RECIPIENT = "CAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QGBA";
+    const link = makeLink({ recipient: CONTRACT_RECIPIENT, amount: "15" });
+    assert.equal(link.recipient, CONTRACT_RECIPIENT);
+    const unpaid = deriveStatus(link, [], NOW);
+    assert.equal(unpaid.status, "unpaid");
+    const paid = deriveStatus(
+      link,
+      [pay({ memo: link.paymentId, to: CONTRACT_RECIPIENT, amountStroops: parseTokenAmount("15"), txHash: "tx-sa-1" })],
+      NOW
+    );
+    assert.equal(paid.status, "paid");
+    assert.equal(paid.settledByTxHash, "tx-sa-1");
   });
 
   it("generates distinct paymentIds", () => {

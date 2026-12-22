@@ -109,7 +109,7 @@ export default function MyLinks() {
         <div>
           <h2 className="panel-title">Payment links</h2>
           <p className="panel-sub">
-            Live status and earnings derived from Horizon, never stored in a database.
+            Live status and earnings derived from Stellar, never stored in a database.
           </p>
         </div>
         <div className="row" style={{ gap: 8 }}>

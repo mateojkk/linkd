@@ -131,9 +131,14 @@ cd apps/web
 npm run dev          # http://localhost:3000
 ```
 
-- Set `NEXT_PUBLIC_PRIVY_APP_ID` in `apps/web/.env.local` for real email
-  login + automatic embedded Stellar accounts (with silent testnet
-  activation and USDC setup). Leave unset for labelled preview mode.
+- Passkey Smart Accounts (`smart-account-kit` + OpenZeppelin Soroban
+  Smart Accounts) work out of the box on Stellar Testnet with zero
+  secrets required. Transactions are fee-sponsored via the built-in
+  `/api/smart-account/relay` route (Friendbot-funded testnet sponsor by
+  default; override with `SMART_ACCOUNT_RELAYER_URL`, `OZ_API_KEY`, or
+  `TESTNET_SPONSOR_SECRET`).
+- Labelled preview mode remains available on `/login` for headless
+  browsers or devices without WebAuthn passkeys.
 - Optionally set `NEXT_PUBLIC_AGENT_API_URL=http://localhost:3001` so
   links created in the web UI automatically register their live x402
   agent endpoint (stateless URL fragments continue working even if the
@@ -144,10 +149,10 @@ npm run dev          # http://localhost:3000
 | Area | Status |
 |---|---|
 | `@linkd/core` (link model, bigint stroops, lifecycle, derivation) | **Real**, unit-tested offline (`npm test`) |
-| `contracts/agent-allowance` (Soroban delegated spending policy) | **Real & deployed on Stellar testnet** (`CAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QGBA`), unit-tested (`cargo test`) and live-verified (`npm run demo:delegation`) |
+| `contracts/agent-allowance` (Soroban delegated spending policy) | **Real & deployed on Stellar testnet** (`CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX`), unit-tested (`cargo test`, 5/5) and live-verified (`npm run demo:delegation`) |
 | Testnet Horizon derivation demo (Tier 2) | **Real on Stellar testnet**, verified via Horizon; uses self-issued `LINKUSD` unless `ASSET_ISSUER` is set |
 | `apps/api-x402` (x402 server, lifecycle guards, on-chain tx check) | **Real**, offline lifecycle suite in `npm test`; live OpenZeppelin facilitator settlement requires operator `OZ_API_KEY` + Circle testnet USDC (Tier 3) |
-| `apps/web` (sidebar workspace, dark mode, create/pay, profile, settings) | **Real** Next.js 15 app (Privy email auth + JWKS gate + embedded Stellar wallets; labelled preview mode when Privy env is unset; collapsible developer testnet signer fallback on `/pay/[id]`) |
+| `apps/web` (sidebar workspace, dark mode, create/pay, profile, settings) | **Real** Next.js 15 app (native WebAuthn Passkey Smart Accounts via `smart-account-kit` + zero-secret testnet fee-sponsoring relayer; labelled preview mode fallback; collapsible developer testnet signer fallback on `/pay/[id]`) |
 | Link registry in `apps/api-x402` | In-memory MVP registry for link *parameters* only; payment completion is never stored as truth |
 
 ## Tech stack
@@ -156,24 +161,25 @@ npm run dev          # http://localhost:3000
 |---|---|
 | Core logic | `@linkd/core`, pure JS, BigInt stroops, `node --test` |
 | Smart contract | Rust + `soroban-sdk` 26.1 (`contracts/agent-allowance`, SEP-41 non-custodial delegation) |
-| Web | Next.js 15 (App Router), Geist, Privy embedded Stellar wallets, `@winkfold/avatars` |
+| Web | Next.js 15 (App Router), Geist, Stellar Smart Accounts (`smart-account-kit` + WebAuthn passkeys), `@winkfold/avatars` |
 | Agents | x402 v2, `@x402/stellar` (Exact scheme), OpenZeppelin facilitator, CORS + lifecycle guards |
 | Chain | Stellar testnet, SEP-41 USDC (7 decimals), Horizon + Soroban RPC verification |
 
 ## On-chain evidence (Stellar Testnet)
 
-### 1. Deployed Soroban Contract: `LinkdAgentAllowance` (2026-12-15)
-- **Contract ID:** `CAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QGBA`
-- **Stellar Lab:** https://lab.stellar.org/r/testnet/contract/CAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QGBA
-- **WASM Upload TX:** https://stellar.expert/explorer/testnet/tx/5712badcc5f05176e6a336112c1dbfe97f75b77383e8c8e0984112fedc6c2712
-- **Contract Deploy TX:** https://stellar.expert/explorer/testnet/tx/611f01f772acfcbf37de5ea88ca403433f177ecd56d581c04aecad12dac60b44
+### 1. Deployed Soroban Contract: `LinkdAgentAllowance` (Hardened v2, 2026-12-22)
+- **Contract ID:** `CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX`
+- **Stellar Lab:** https://lab.stellar.org/r/testnet/contract/CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX
+- **WASM Upload TX:** https://stellar.expert/explorer/testnet/tx/48228bf60013c582d9790fc7c3422e528285d636fbb680a863401b5b3fa5f100
+- **Contract Deploy TX:** https://stellar.expert/explorer/testnet/tx/0dfddb5156c9348051279dc5bf6b34c8701e4adaeaf787b41a875b255e231709
 
-### 2. Live Delegated Agent Spending Run (`npm run demo:delegation`, 2026-12-15)
-- **SEP-41 `approve` (25 units, non-custodial):** https://stellar.expert/explorer/testnet/tx/93a655743adfdfc9266e7fd3dce2385ae994d5de5939f885ab482033c2c251ce
-- **`grant_allowance` (25 total, 10 max/tx, 1h expiry):** https://stellar.expert/explorer/testnet/tx/76893e0a2d716fac11ccf2d0a8b54aad99ecf23e873155229784b54520c9e55b
-- **`pay_link` (`ld_5b8c12568f891733`, 8 units payer -> recipient):** https://stellar.expert/explorer/testnet/tx/5d039c2ecba3ef5153d55026d540b32d73f5d6a01149ee37e7a6800f0f41d53f
-- **`revoke_allowance`:** https://stellar.expert/explorer/testnet/tx/f4ec0c19ab2495a8b8b9189ae573326b95330ae0e6ce5afd02bdb9ab2f45e847
-- Over-cap (`12 > 10`), duplicate single-use replay, and post-revocation attempts rejected on-chain (`Error(Contract, #7)`, `#10`, `#5`).
+### 2. Live Delegated Agent Spending Run (`npm run demo:delegation`, 2026-12-22)
+- **SEP-41 `approve` (25 units, non-custodial):** https://stellar.expert/explorer/testnet/tx/8c17cdb9f32397d672c1e354892e28a91abe99a8b89536080101d572e29c7842
+- **`grant_allowance` (25 total, 10 max/tx, 1h expiry, `single_use_only: true`):** https://stellar.expert/explorer/testnet/tx/691931b3f0bdbf961496d55bc69fe31ca16e299986794cab6e0f52a62df917d3
+- **`pay_link` (`ld_3eb478fe64137c65`, 8 units payer -> recipient):** https://stellar.expert/explorer/testnet/tx/8d965ae3f7dd51112e5b8071f1cbfb0ed48dd7d93e6617f1a0543d247186eed2
+- Over-cap (`12 > 10`) and duplicate replay passing `single_use=false` rejected on-chain (`Error(Contract, #7)`, `#10`).
+
+*(Note on external relayers: the built-in testnet sponsor attaches `Memo.text(paymentId)` automatically. External relayers such as OpenZeppelin Channels forward `{ func, auth }` without custom transaction memos; the relay flags this honestly via `X-Linkd-Memo-Status: unsupported-by-external-relayer`.)*
 
 ### 3. Live Horizon Partial-to-Paid Derivation Run (`npm run demo`, 2026-12-11)
 - Demo asset mint to payer: https://stellar.expert/explorer/testnet/tx/cb398e95aa4d22f6f3cd540990d1d402efa7226b8091d604d657dbcbd7ee73a5

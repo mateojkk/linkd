@@ -38,7 +38,7 @@ curl -X POST ${cleanApi}/links \\
 
 # 2. Any AI agent fetches the returned agentResourceUrl:
 #    HTTP 402 -> agent pays USDC on Stellar -> resource unlocked`
-    : `# Sign in with a configured Privy app ID to generate your live x402 endpoint snippet.`;
+    : `# Sign in with a Passkey Smart Account to generate your live x402 endpoint snippet.`;
 
   async function copySnippet() {
     await navigator.clipboard.writeText(agentSnippet);
@@ -226,7 +226,7 @@ curl -X POST ${cleanApi}/links \\
               </div>
               <a
                 className="btn secondary xs-btn"
-                href="https://lab.stellar.org/r/testnet/contract/CAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QGBA"
+                href="https://lab.stellar.org/r/testnet/contract/CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX"
                 target="_blank"
                 rel="noreferrer"
               >
@@ -239,7 +239,7 @@ curl -X POST ${cleanApi}/links \\
                 <span className="receipt-k">Contract ID</span>
                 <span className="receipt-v">
                   <span className="mono receipt-val-text">
-                    CAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QGBA
+                    CAUISMYN63ZWIZDSV5PK4465K4XMUTHQNCTUC4TJLMG2PLG5XCUIZTZX
                   </span>
                 </span>
               </div>

@@ -103,7 +103,10 @@
                 {
                   "u64": "1700003600"
                 },
-                "void"
+                "void",
+                {
+                  "bool": true
+                }
               ]
             }
           },
@@ -323,6 +326,14 @@
                   },
                   {
                     "key": {
+                      "symbol": "single_use_only"
+                    },
+                    "val": {
+                      "bool": true
+                    }
+                  },
+                  {
+                    "key": {
                       "symbol": "spent"
                     },
                     "val": {
@@ -358,6 +369,12 @@
                     "symbol": "LinkPaid"
                   },
                   {
+                    "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"
+                  },
+                  {
+                    "address": "CACMVW2KK4H5FZDFF2AUCAKQTEJMZZWJUIZF23XMRVYQBSXYLHZ6BKWN"
+                  },
+                  {
                     "string": "ld_0000000000000001"
                   }
                 ]
@@ -383,6 +400,12 @@
                 "vec": [
                   {
                     "symbol": "LinkPaid"
+                  },
+                  {
+                    "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"
+                  },
+                  {
+                    "address": "CACMVW2KK4H5FZDFF2AUCAKQTEJMZZWJUIZF23XMRVYQBSXYLHZ6BKWN"
                   },
                   {
                     "string": "ld_0000000000000002"

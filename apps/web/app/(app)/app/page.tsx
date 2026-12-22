@@ -8,6 +8,7 @@ import {
   useWalletAccount,
   formatBalanceDisplay,
   truncateAddress,
+  explorerAddressUrl,
 } from "@/lib/use-wallet";
 
 export default function OverviewPage() {
@@ -17,7 +18,6 @@ export default function OverviewPage() {
     usdcBalance,
     usdcReady,
     refreshing,
-    settingUp,
     notice,
     error,
     setNotice,
@@ -56,9 +56,11 @@ export default function OverviewPage() {
           {session.mode === "preview" && (
             <div className="banner warn">
               <div>
-                <strong>Preview mode.</strong> Set{" "}
-                <span className="mono">NEXT_PUBLIC_PRIVY_APP_ID</span> to enable email sign-in with
-                automatic Linkd accounts.
+                <strong>Preview mode.</strong>{" "}
+                <Link href="/login" style={{ textDecoration: "underline" }}>
+                  Create a passkey Smart Account
+                </Link>{" "}
+                to receive real USDC on Stellar testnet with zero extensions or gas.
               </div>
             </div>
           )}
@@ -113,11 +115,9 @@ export default function OverviewPage() {
                   </div>
                   <div className="wallet-meta-line">
                     <span>
-                      {settingUp
-                        ? "Activating your account..."
-                        : usdcReady
-                          ? "Ready to receive payments"
-                          : "Finishing account setup..."}
+                      {usdcReady
+                        ? "Passkey Smart Account · Ready to receive"
+                        : "Syncing Smart Account..."}
                     </span>
                   </div>
                 </div>
@@ -145,7 +145,7 @@ export default function OverviewPage() {
                     </button>
                     <a
                       className="btn on-dark xs-btn"
-                      href={`https://stellar.expert/explorer/testnet/account/${walletAddress}`}
+                      href={explorerAddressUrl(walletAddress)}
                       target="_blank"
                       rel="noreferrer"
                       title="Verify on Stellar Expert"
@@ -198,17 +198,17 @@ export default function OverviewPage() {
             ) : (
               <div style={{ marginTop: 20 }}>
                 <div style={{ fontSize: 20, fontWeight: 500, letterSpacing: "-0.02em" }}>
-                  {session.mode === "privy"
-                    ? "Setting up your Linkd account..."
+                  {session.mode === "smart-account"
+                    ? "Connecting your Smart Account..."
                     : "Preview account"}
                 </div>
                 <p
                   className="small"
                   style={{ color: "rgba(255,255,255,0.62)", margin: "8px 0 0", maxWidth: 460 }}
                 >
-                  {session.mode === "privy"
-                    ? "Your automatic receiving account is being created in the background. It will appear here in a moment."
-                    : "Configure Privy email login to provision automatic receiving accounts for every user."}
+                  {session.mode === "smart-account"
+                    ? "Your non-custodial passkey Smart Account is loading from Stellar testnet."
+                    : "Sign in with a passkey to create a real non-custodial Stellar Smart Account."}
                 </p>
               </div>
             )}

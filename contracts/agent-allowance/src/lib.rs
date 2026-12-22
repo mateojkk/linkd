@@ -35,14 +35,15 @@ pub struct Allowance {
     /// Unix timestamp in seconds; 0 means no expiry.
     pub expires_at: u64,
     pub recipient_filter: Option<Address>,
+    pub single_use_only: bool,
     pub revoked: bool,
 }
 
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
-    Allowance(Address, Address, Address), // (payer, agent, token)
-    LinkPaid(String),                     // payment_id (ld_...)
+    Allowance(Address, Address, Address),      // (payer, agent, token)
+    LinkPaid(Address, Address, String),        // (recipient, token, payment_id)
 }
 
 #[contractevent]
@@ -101,6 +102,7 @@ impl LinkdAgentAllowance {
         max_per_tx: i128,
         expires_at: u64,
         recipient_filter: Option<Address>,
+        single_use_only: bool,
     ) -> Result<Allowance, Error> {
         payer.require_auth();
 
@@ -120,6 +122,7 @@ impl LinkdAgentAllowance {
             spent: 0,
             expires_at,
             recipient_filter,
+            single_use_only,
             revoked: false,
         };
 
@@ -192,8 +195,10 @@ impl LinkdAgentAllowance {
             }
         }
 
-        if single_use {
-            let link_key = DataKey::LinkPaid(payment_id.clone());
+        // Payer-enforced single_use_only policy cannot be bypassed by an untrusted agent.
+        let enforce_single_use = allowance.single_use_only || single_use;
+        if enforce_single_use {
+            let link_key = DataKey::LinkPaid(recipient.clone(), token.clone(), payment_id.clone());
             if env.storage().persistent().has(&link_key) {
                 return Err(Error::DuplicateLinkPayment);
             }
@@ -274,11 +279,16 @@ impl LinkdAgentAllowance {
         env.storage().persistent().get(&key)
     }
 
-    /// Check whether a single-use Linkd payment ID has been settled through this contract.
-    pub fn is_link_paid(env: Env, payment_id: String) -> bool {
+    /// Check whether a single-use Linkd payment ID has been settled for (recipient, token).
+    pub fn is_link_paid(
+        env: Env,
+        recipient: Address,
+        token: Address,
+        payment_id: String,
+    ) -> bool {
         env.storage()
             .persistent()
-            .get(&DataKey::LinkPaid(payment_id))
+            .get(&DataKey::LinkPaid(recipient, token, payment_id))
             .unwrap_or(false)
     }
 }
@@ -342,6 +352,7 @@ mod test {
             &(10 * STROOPS),
             &1_700_003_600,
             &None,
+            &true,
         );
 
         let pid1 = String::from_str(&env, "ld_0000000000000001");
@@ -349,7 +360,7 @@ mod test {
         assert_eq!(rem1, 17 * STROOPS);
         assert_eq!(token.balance(&payer), 92 * STROOPS);
         assert_eq!(token.balance(&recipient), 8 * STROOPS);
-        assert!(client.is_link_paid(&pid1));
+        assert!(client.is_link_paid(&recipient, &token_addr, &pid1));
 
         let pid2 = String::from_str(&env, "ld_0000000000000002");
         let rem2 = client.pay_link(&payer, &agent, &token_addr, &recipient, &(10 * STROOPS), &pid2, &true);
@@ -369,6 +380,7 @@ mod test {
             &(10 * STROOPS),
             &1_700_003_600,
             &None,
+            &true,
         );
 
         // Over per-tx cap (11 > 10)
@@ -415,6 +427,7 @@ mod test {
             &(10 * STROOPS),
             &1_700_000_600,
             &Some(recipient.clone()),
+            &true,
         );
 
         // Wrong recipient rejected
@@ -441,12 +454,85 @@ mod test {
         );
 
         // Re-grant with no expiry, then revoke -> rejected
-        client.grant_allowance(&payer, &agent, &token_addr, &(20 * STROOPS), &(10 * STROOPS), &0, &None);
+        client.grant_allowance(&payer, &agent, &token_addr, &(20 * STROOPS), &(10 * STROOPS), &0, &None, &true);
         client.revoke_allowance(&payer, &agent, &token_addr);
         let pid_rev = String::from_str(&env, "ld_0000000000000013");
         assert_eq!(
             client.try_pay_link(&payer, &agent, &token_addr, &recipient, &(5 * STROOPS), &pid_rev, &true),
             Err(Ok(Error::AllowanceRevoked))
         );
+    }
+
+    #[test]
+    fn dummy_token_cannot_poison_another_merchants_payment_id() {
+        let (env, client, cid, payer, agent, recipient, token_addr) = setup();
+
+        let attacker = Address::generate(&env);
+        let attacker_agent = Address::generate(&env);
+        let dummy_admin = Address::generate(&env);
+        let dummy_sac = env.register_stellar_asset_contract_v2(dummy_admin);
+        let dummy_token = dummy_sac.address();
+        StellarAssetClient::new(&env, &dummy_token).mint(&attacker, &1_000);
+        TokenClient::new(&env, &dummy_token).approve(&attacker, &cid, &1_000, &10_000);
+
+        let shared_pid = String::from_str(&env, "ld_1111222233334444");
+
+        // Attacker settles the same payment_id on a dummy token first.
+        client.grant_allowance(
+            &attacker,
+            &attacker_agent,
+            &dummy_token,
+            &100,
+            &100,
+            &0,
+            &None,
+            &true,
+        );
+        client.pay_link(&attacker, &attacker_agent, &dummy_token, &recipient, &1, &shared_pid, &true);
+
+        // Legitimate merchant payment on the real token still succeeds.
+        client.grant_allowance(
+            &payer,
+            &agent,
+            &token_addr,
+            &(20 * STROOPS),
+            &(10 * STROOPS),
+            &0,
+            &None,
+            &true,
+        );
+        assert!(!client.is_link_paid(&recipient, &token_addr, &shared_pid));
+        client.pay_link(&payer, &agent, &token_addr, &recipient, &(5 * STROOPS), &shared_pid, &true);
+        assert!(client.is_link_paid(&recipient, &token_addr, &shared_pid));
+    }
+
+    #[test]
+    fn rogue_agent_cannot_bypass_payer_enforced_single_use_policy() {
+        let (env, client, _cid, payer, agent, recipient, token_addr) = setup();
+
+        client.grant_allowance(
+            &payer,
+            &agent,
+            &token_addr,
+            &(25 * STROOPS),
+            &(10 * STROOPS),
+            &0,
+            &None,
+            &true,
+        );
+
+        let pid = String::from_str(&env, "ld_aaaa1111bbbb2222");
+        // Agent attempts to pass single_use = false on both calls.
+        client.pay_link(&payer, &agent, &token_addr, &recipient, &(5 * STROOPS), &pid, &false);
+        let replay = client.try_pay_link(
+            &payer,
+            &agent,
+            &token_addr,
+            &recipient,
+            &(5 * STROOPS),
+            &pid,
+            &false,
+        );
+        assert_eq!(replay, Err(Ok(Error::DuplicateLinkPayment)));
     }
 }
