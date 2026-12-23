@@ -128,19 +128,49 @@ export async function fetchRecipientLinks(
   }
 }
 
+function isLocalhostUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname;
+    return host === "localhost" || host === "127.0.0.1" || host === "::1";
+  } catch {
+    return false;
+  }
+}
+
 export async function fetchDelegation(
-  apiUrl: string,
+  apiUrl: string | null | undefined,
   payer: string,
   agent: string,
   tokenContract?: string
 ): Promise<DelegationInfo | null> {
-  const base = apiUrl.replace(/\/+$/, "");
   const query = tokenContract ? `?token=${encodeURIComponent(tokenContract)}` : "";
+  const localPath = `/api/delegations/${encodeURIComponent(payer)}/${encodeURIComponent(agent)}${query}`;
+  const trimmed = (apiUrl || "").trim().replace(/\/+$/, "");
+
+  const browserOnRemoteHost =
+    typeof window !== "undefined" &&
+    window.location.hostname !== "localhost" &&
+    window.location.hostname !== "127.0.0.1";
+
+  const skipUpstream =
+    !trimmed || (browserOnRemoteHost && isLocalhostUrl(trimmed));
+
+  if (!skipUpstream) {
+    try {
+      const res = await fetch(
+        `${trimmed}/delegations/${encodeURIComponent(payer)}/${encodeURIComponent(agent)}${query}`,
+        { signal: AbortSignal.timeout(4000) }
+      );
+      if (res.ok) {
+        return (await res.json()) as DelegationInfo;
+      }
+    } catch {
+      // Fall through to same-origin Soroban RPC read route.
+    }
+  }
+
   try {
-    const res = await fetch(
-      `${base}/delegations/${encodeURIComponent(payer)}/${encodeURIComponent(agent)}${query}`,
-      { signal: AbortSignal.timeout(6000) }
-    );
+    const res = await fetch(localPath, { signal: AbortSignal.timeout(10000) });
     if (!res.ok) return null;
     return (await res.json()) as DelegationInfo;
   } catch {
