@@ -9,6 +9,7 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { httpsRequestIpv4, sorobanRpcCall } from "./stellar-https";
+import { isPostgresConfigured, query } from "./db";
 
 export interface SmartAccountBirthRecord {
   credentialIdHex: string;
@@ -177,13 +178,81 @@ function persistStore(): void {
   }
 }
 
-export function getSmartAccountBirth(
+/* ------------------------------------------------------------------ */
+/* Store functions: Postgres when DATABASE_URL is set, else local JSON */
+/* ------------------------------------------------------------------ */
+
+interface BirthRow {
+  credential_id_hex: string;
+  credential_id: string;
+  contract_id: string;
+  birth_wasm_hash: string;
+  creation_transaction_hash: string;
+  creation_ledger: number;
+}
+
+interface UserAccountRow {
+  email: string;
+  contract_id: string;
+  credential_id: string;
+  credential_id_hex: string;
+  display_name: string | null;
+  username: string | null;
+  bio: string | null;
+  avatar_color: string | null;
+  created_at: string | Date;
+  updated_at: string | Date;
+}
+
+function birthRowToRecord(row: BirthRow): SmartAccountBirthRecord {
+  return {
+    credentialIdHex: row.credential_id_hex.toLowerCase(),
+    credentialId: row.credential_id,
+    contractId: row.contract_id,
+    birthWasmHash: row.birth_wasm_hash.toLowerCase(),
+    creationTransactionHash: row.creation_transaction_hash.toLowerCase(),
+    creationLedger: Number(row.creation_ledger),
+  };
+}
+
+function userRowToRecord(row: UserAccountRow): EmailLinkRecord {
+  return {
+    email: row.email.toLowerCase(),
+    contractId: row.contract_id,
+    credentialId: row.credential_id,
+    credentialIdHex: row.credential_id_hex.toLowerCase(),
+    displayName: row.display_name || undefined,
+    username: row.username || undefined,
+    bio: row.bio || undefined,
+    avatarColor: row.avatar_color || undefined,
+    linkedAt: new Date(row.created_at).getTime(),
+    updatedAt: new Date(row.updated_at).getTime(),
+  };
+}
+
+const USER_COLUMNS =
+  "email, contract_id, credential_id, credential_id_hex, display_name, username, bio, avatar_color, created_at, updated_at";
+
+function getSmartAccountBirthLocal(
   credentialIdHex: string
 ): SmartAccountBirthRecord | null {
   return getStore().get(credentialIdHex.toLowerCase()) || null;
 }
 
-export function recordSmartAccountBirth(record: SmartAccountBirthRecord): void {
+export async function getSmartAccountBirth(
+  credentialIdHex: string
+): Promise<SmartAccountBirthRecord | null> {
+  if (!isPostgresConfigured()) return getSmartAccountBirthLocal(credentialIdHex);
+  const res = await query<BirthRow>(
+    `SELECT credential_id_hex, credential_id, contract_id, birth_wasm_hash,
+            creation_transaction_hash, creation_ledger
+       FROM smart_account_births WHERE credential_id_hex = $1 LIMIT 1`,
+    [credentialIdHex.toLowerCase()]
+  );
+  return res.rows[0] ? birthRowToRecord(res.rows[0]) : null;
+}
+
+function recordSmartAccountBirthLocal(record: SmartAccountBirthRecord): void {
   const existing = getStore().get(record.credentialIdHex.toLowerCase());
   const normalized: SmartAccountBirthRecord = {
     credentialIdHex: record.credentialIdHex.toLowerCase(),
@@ -201,25 +270,73 @@ export function recordSmartAccountBirth(record: SmartAccountBirthRecord): void {
   persistStore();
 }
 
-export function getEmailLinkByEmail(rawEmail: string): EmailLinkRecord | null {
+export async function recordSmartAccountBirth(
+  record: SmartAccountBirthRecord
+): Promise<void> {
+  if (!isPostgresConfigured()) {
+    recordSmartAccountBirthLocal(record);
+    return;
+  }
+  const credentialIdHex = record.credentialIdHex.toLowerCase();
+  await query(
+    `INSERT INTO smart_account_births
+       (credential_id_hex, credential_id, contract_id, birth_wasm_hash,
+        creation_transaction_hash, creation_ledger)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (credential_id_hex) DO UPDATE SET
+       credential_id = EXCLUDED.credential_id,
+       contract_id = EXCLUDED.contract_id,
+       birth_wasm_hash = EXCLUDED.birth_wasm_hash,
+       creation_transaction_hash = EXCLUDED.creation_transaction_hash,
+       creation_ledger = EXCLUDED.creation_ledger`,
+    [
+      credentialIdHex,
+      record.credentialId || hexToCredentialId(credentialIdHex),
+      record.contractId,
+      record.birthWasmHash.toLowerCase(),
+      record.creationTransactionHash.toLowerCase(),
+      record.creationLedger,
+    ]
+  );
+}
+
+function getEmailLinkByEmailLocal(rawEmail: string): EmailLinkRecord | null {
   const email = normalizeEmail(rawEmail);
   if (!email) return null;
   return ensureLoaded().__linkdEmailLinksByEmail!.get(email) || null;
 }
 
-export function getEmailLinkByContract(contractId: string): EmailLinkRecord | null {
+export async function getEmailLinkByEmail(
+  rawEmail: string
+): Promise<EmailLinkRecord | null> {
+  const email = normalizeEmail(rawEmail);
+  if (!email) return null;
+  if (!isPostgresConfigured()) return getEmailLinkByEmailLocal(email);
+  const res = await query<UserAccountRow>(
+    `SELECT ${USER_COLUMNS} FROM user_accounts WHERE email = $1 LIMIT 1`,
+    [email]
+  );
+  return res.rows[0] ? userRowToRecord(res.rows[0]) : null;
+}
+
+function getEmailLinkByContractLocal(contractId: string): EmailLinkRecord | null {
   if (!contractId) return null;
   return ensureLoaded().__linkdEmailLinksByContract!.get(contractId.trim()) || null;
 }
 
-export function linkEmailToPasskey(params: {
-  email: string;
-  contractId: string;
-  credentialId: string;
-  displayName?: string;
-  username?: string;
-  avatarColor?: string;
-}):
+export async function getEmailLinkByContract(
+  contractId: string
+): Promise<EmailLinkRecord | null> {
+  if (!contractId) return null;
+  if (!isPostgresConfigured()) return getEmailLinkByContractLocal(contractId);
+  const res = await query<UserAccountRow>(
+    `SELECT ${USER_COLUMNS} FROM user_accounts WHERE contract_id = $1 LIMIT 1`,
+    [contractId.trim()]
+  );
+  return res.rows[0] ? userRowToRecord(res.rows[0]) : null;
+}
+
+type LinkEmailResult =
   | { ok: true; record: EmailLinkRecord }
   | {
       ok: false;
@@ -230,7 +347,16 @@ export function linkEmailToPasskey(params: {
         | "INVALID_USERNAME"
         | "USERNAME_TAKEN";
       error: string;
-    } {
+    };
+
+function linkEmailToPasskeyLocal(params: {
+  email: string;
+  contractId: string;
+  credentialId: string;
+  displayName?: string;
+  username?: string;
+  avatarColor?: string;
+}): LinkEmailResult {
   const email = normalizeEmail(params.email);
   if (!email) {
     return {
@@ -324,8 +450,144 @@ export function linkEmailToPasskey(params: {
   return { ok: true, record };
 }
 
-export function updateUserProfile(
-  contractId: string,
+export async function linkEmailToPasskey(params: {
+  email: string;
+  contractId: string;
+  credentialId: string;
+  displayName?: string;
+  username?: string;
+  avatarColor?: string;
+}): Promise<LinkEmailResult> {
+  if (!isPostgresConfigured()) return linkEmailToPasskeyLocal(params);
+
+  const email = normalizeEmail(params.email);
+  if (!email) {
+    return {
+      ok: false,
+      code: "INVALID_EMAIL",
+      error: "Please enter a valid email address.",
+    };
+  }
+  const contractId = params.contractId.trim();
+  const credentialId = params.credentialId.trim();
+  const credentialIdHex = credentialIdToHex(credentialId);
+
+  const existingEmail = await getEmailLinkByEmail(email);
+  if (existingEmail && existingEmail.contractId !== contractId) {
+    return {
+      ok: false,
+      code: "EMAIL_TAKEN",
+      error: `An account with ${email} already exists. Use Sign in instead.`,
+    };
+  }
+  const existingContract = await getEmailLinkByContract(contractId);
+  if (existingContract && existingContract.email !== email) {
+    return {
+      ok: false,
+      code: "CONTRACT_ALREADY_LINKED",
+      error: `This passkey account is already linked to ${existingContract.email}.`,
+    };
+  }
+
+  let resolvedUsername = existingContract?.username || existingEmail?.username;
+  if (typeof params.username === "string" && params.username.trim().length > 0) {
+    const cleanUsername = normalizeUsername(params.username);
+    if (!cleanUsername) {
+      return {
+        ok: false,
+        code: "INVALID_USERNAME",
+        error: "Username must be 3 to 24 letters, numbers, or underscores.",
+      };
+    }
+    const taken = await query(
+      "SELECT contract_id FROM user_accounts WHERE username = $1 AND contract_id <> $2 LIMIT 1",
+      [cleanUsername, contractId]
+    );
+    if (taken.rows.length > 0) {
+      return {
+        ok: false,
+        code: "USERNAME_TAKEN",
+        error: `@${cleanUsername} is already taken.`,
+      };
+    }
+    resolvedUsername = cleanUsername;
+  }
+
+  const cleanDisplayName =
+    typeof params.displayName === "string" && params.displayName.trim().length > 0
+      ? params.displayName.trim().slice(0, 60)
+      : existingContract?.displayName || existingEmail?.displayName;
+  const cleanAvatarColor =
+    typeof params.avatarColor === "string" && params.avatarColor.trim().length > 0
+      ? params.avatarColor.trim().slice(0, 24)
+      : existingContract?.avatarColor || existingEmail?.avatarColor;
+
+  try {
+    const res = await query<UserAccountRow>(
+      `INSERT INTO user_accounts
+         (email, contract_id, credential_id, credential_id_hex,
+          display_name, username, bio, avatar_color)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (email) DO UPDATE SET
+         credential_id = EXCLUDED.credential_id,
+         credential_id_hex = EXCLUDED.credential_id_hex,
+         display_name = COALESCE(EXCLUDED.display_name, user_accounts.display_name),
+         username = COALESCE(EXCLUDED.username, user_accounts.username),
+         avatar_color = COALESCE(EXCLUDED.avatar_color, user_accounts.avatar_color),
+         updated_at = NOW()
+       RETURNING ${USER_COLUMNS}`,
+      [
+        email,
+        contractId,
+        credentialId || existingEmail?.credentialId || hexToCredentialId(credentialIdHex),
+        credentialIdHex,
+        cleanDisplayName || null,
+        resolvedUsername || null,
+        existingContract?.bio || existingEmail?.bio || null,
+        cleanAvatarColor || null,
+      ]
+    );
+    return { ok: true, record: userRowToRecord(res.rows[0]) };
+  } catch (err) {
+    if ((err as { code?: string }).code === "23505") {
+      const byEmail = await getEmailLinkByEmail(email);
+      if (byEmail && byEmail.contractId !== contractId) {
+        return {
+          ok: false,
+          code: "EMAIL_TAKEN",
+          error: `An account with ${email} already exists. Use Sign in instead.`,
+        };
+      }
+      const byContract = await getEmailLinkByContract(contractId);
+      if (byContract && byContract.email !== email) {
+        return {
+          ok: false,
+          code: "CONTRACT_ALREADY_LINKED",
+          error: `This passkey account is already linked to ${byContract.email}.`,
+        };
+      }
+      if (resolvedUsername) {
+        return {
+          ok: false,
+          code: "USERNAME_TAKEN",
+          error: `@${resolvedUsername} is already taken.`,
+        };
+      }
+    }
+    throw err;
+  }
+}
+
+type UpdateProfileResult =
+  | { ok: true; record: EmailLinkRecord }
+  | {
+      ok: false;
+      code: "NOT_FOUND" | "INVALID_USERNAME" | "USERNAME_TAKEN" | "INVALID_INPUT";
+      error: string;
+    };
+
+function validateProfilePatch(
+  existing: EmailLinkRecord,
   patch: {
     displayName?: string;
     username?: string | null;
@@ -333,12 +595,78 @@ export function updateUserProfile(
     avatarColor?: string;
   }
 ):
-  | { ok: true; record: EmailLinkRecord }
   | {
-      ok: false;
-      code: "NOT_FOUND" | "INVALID_USERNAME" | "USERNAME_TAKEN" | "INVALID_INPUT";
-      error: string;
-    } {
+      ok: true;
+      displayName?: string;
+      username?: string;
+      bio?: string;
+      avatarColor?: string;
+    }
+  | { ok: false; code: "INVALID_USERNAME" | "INVALID_INPUT"; error: string } {
+  let displayName = existing.displayName;
+  if (patch.displayName !== undefined) {
+    const trimmed = String(patch.displayName).trim();
+    if (trimmed.length > 60) {
+      return {
+        ok: false,
+        code: "INVALID_INPUT",
+        error: "Display name must be 60 characters or fewer.",
+      };
+    }
+    displayName = trimmed || undefined;
+  }
+
+  let bio = existing.bio;
+  if (patch.bio !== undefined) {
+    const trimmed = String(patch.bio).trim();
+    if (trimmed.length > 240) {
+      return {
+        ok: false,
+        code: "INVALID_INPUT",
+        error: "Bio must be 240 characters or fewer.",
+      };
+    }
+    bio = trimmed || undefined;
+  }
+
+  let username = existing.username;
+  if (patch.username !== undefined) {
+    if (patch.username === null || patch.username.trim() === "") {
+      username = undefined;
+    } else {
+      const clean = normalizeUsername(patch.username);
+      if (!clean) {
+        return {
+          ok: false,
+          code: "INVALID_USERNAME",
+          error: "Username must be 3 to 24 letters, numbers, or underscores.",
+        };
+      }
+      username = clean;
+    }
+  }
+
+  let avatarColor = existing.avatarColor;
+  if (patch.avatarColor !== undefined) {
+    const trimmed = String(patch.avatarColor).trim();
+    if (trimmed.length > 24) {
+      return { ok: false, code: "INVALID_INPUT", error: "Invalid avatar color." };
+    }
+    avatarColor = trimmed || undefined;
+  }
+
+  return { ok: true, displayName, username, bio, avatarColor };
+}
+
+function updateUserProfileLocal(
+  contractId: string,
+  patch: {
+    displayName?: string;
+    username?: string | null;
+    bio?: string;
+    avatarColor?: string;
+  }
+): UpdateProfileResult {
   const g = ensureLoaded();
   const byEmail = g.__linkdEmailLinksByEmail!;
   const byContract = g.__linkdEmailLinksByContract!;
@@ -350,85 +678,100 @@ export function updateUserProfile(
       error: "Account profile not found. Link your email first.",
     };
   }
-
-  let nextDisplayName = existing.displayName;
-  if (patch.displayName !== undefined) {
-    const trimmed = String(patch.displayName).trim();
-    if (trimmed.length > 60) {
-      return {
-        ok: false,
-        code: "INVALID_INPUT",
-        error: "Display name must be 60 characters or fewer.",
-      };
-    }
-    nextDisplayName = trimmed || undefined;
-  }
-
-  let nextBio = existing.bio;
-  if (patch.bio !== undefined) {
-    const trimmed = String(patch.bio).trim();
-    if (trimmed.length > 240) {
-      return {
-        ok: false,
-        code: "INVALID_INPUT",
-        error: "Bio must be 240 characters or fewer.",
-      };
-    }
-    nextBio = trimmed || undefined;
-  }
-
-  let nextUsername = existing.username;
-  if (patch.username !== undefined) {
-    if (patch.username === null || patch.username.trim() === "") {
-      nextUsername = undefined;
-    } else {
-      const clean = normalizeUsername(patch.username);
-      if (!clean) {
+  const validated = validateProfilePatch(existing, patch);
+  if (!validated.ok) return validated;
+  if (validated.username) {
+    for (const rec of byContract.values()) {
+      if (rec.username === validated.username && rec.contractId !== existing.contractId) {
         return {
           ok: false,
-          code: "INVALID_USERNAME",
-          error: "Username must be 3 to 24 letters, numbers, or underscores.",
+          code: "USERNAME_TAKEN",
+          error: `@${validated.username} is already taken.`,
         };
       }
-      for (const rec of byContract.values()) {
-        if (rec.username === clean && rec.contractId !== existing.contractId) {
-          return {
-            ok: false,
-            code: "USERNAME_TAKEN",
-            error: `@${clean} is already taken.`,
-          };
-        }
-      }
-      nextUsername = clean;
     }
   }
-
-  let nextAvatarColor = existing.avatarColor;
-  if (patch.avatarColor !== undefined) {
-    const trimmed = String(patch.avatarColor).trim();
-    if (trimmed.length > 24) {
-      return {
-        ok: false,
-        code: "INVALID_INPUT",
-        error: "Invalid avatar color.",
-      };
-    }
-    nextAvatarColor = trimmed || undefined;
-  }
-
   const updated: EmailLinkRecord = {
     ...existing,
-    displayName: nextDisplayName,
-    username: nextUsername,
-    bio: nextBio,
-    avatarColor: nextAvatarColor,
+    displayName: validated.displayName,
+    username: validated.username,
+    bio: validated.bio,
+    avatarColor: validated.avatarColor,
     updatedAt: Date.now(),
   };
-
   byEmail.set(updated.email, updated);
   byContract.set(updated.contractId, updated);
   persistStore();
   return { ok: true, record: updated };
+}
+
+export async function updateUserProfile(
+  contractId: string,
+  patch: {
+    displayName?: string;
+    username?: string | null;
+    bio?: string;
+    avatarColor?: string;
+  }
+): Promise<UpdateProfileResult> {
+  if (!isPostgresConfigured()) return updateUserProfileLocal(contractId, patch);
+
+  const existing = await getEmailLinkByContract(contractId);
+  if (!existing) {
+    return {
+      ok: false,
+      code: "NOT_FOUND",
+      error: "Account profile not found. Link your email first.",
+    };
+  }
+  const validated = validateProfilePatch(existing, patch);
+  if (!validated.ok) return validated;
+  if (validated.username) {
+    const taken = await query(
+      "SELECT contract_id FROM user_accounts WHERE username = $1 AND contract_id <> $2 LIMIT 1",
+      [validated.username, existing.contractId]
+    );
+    if (taken.rows.length > 0) {
+      return {
+        ok: false,
+        code: "USERNAME_TAKEN",
+        error: `@${validated.username} is already taken.`,
+      };
+    }
+  }
+  try {
+    const res = await query<UserAccountRow>(
+      `UPDATE user_accounts
+          SET display_name = $2, username = $3, bio = $4, avatar_color = $5,
+              updated_at = NOW()
+        WHERE contract_id = $1
+        RETURNING ${USER_COLUMNS}`,
+      [
+        existing.contractId,
+        validated.displayName || null,
+        validated.username || null,
+        validated.bio || null,
+        validated.avatarColor || null,
+      ]
+    );
+    if (!res.rows[0]) {
+      return {
+        ok: false,
+        code: "NOT_FOUND",
+        error: "Account profile not found. Link your email first.",
+      };
+    }
+    return { ok: true, record: userRowToRecord(res.rows[0]) };
+  } catch (err) {
+    if ((err as { code?: string }).code === "23505" && validated.username) {
+      return {
+        ok: false,
+        code: "USERNAME_TAKEN",
+        error: `@${validated.username} is already taken.`,
+      };
+    }
+    throw err;
+  }
 }
 
 /**
@@ -536,7 +879,7 @@ export async function recoverBirthFromStellar(
   }
 ): Promise<SmartAccountBirthRecord | null> {
   const credHex = credentialIdHex.toLowerCase();
-  const cached = getSmartAccountBirth(credHex);
+  const cached = await getSmartAccountBirth(credHex);
   if (cached) return cached;
 
   // Query Mercury solely as a discovery hint for (contract_id, first_seen_ledger).
@@ -575,7 +918,7 @@ export async function recoverBirthFromStellar(
       creationTransactionHash: candidate.creation_transaction_hash.toLowerCase(),
       creationLedger: candidate.creation_ledger!,
     };
-    recordSmartAccountBirth(record);
+    await recordSmartAccountBirth(record);
     return record;
   }
 
@@ -635,7 +978,7 @@ export async function recoverBirthFromStellar(
             creationTransactionHash: tx.hash.toLowerCase(),
             creationLedger: tx.ledger_attr || targetLedger,
           };
-          recordSmartAccountBirth(verified);
+          await recordSmartAccountBirth(verified);
           return verified;
         }
       }

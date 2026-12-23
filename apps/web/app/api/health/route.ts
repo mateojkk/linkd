@@ -1,3 +1,5 @@
+import { isPostgresConfigured } from "@/lib/db";
+
 export const dynamic = "force-dynamic";
 
 function resolveRelayerMode(): string {
@@ -15,6 +17,7 @@ export function GET() {
     network: process.env.NEXT_PUBLIC_STELLAR_NETWORK || "stellar:testnet",
     authMode: "smart-account",
     relayerMode: resolveRelayerMode(),
+    database: isPostgresConfigured() ? "postgres" : "local-fallback",
     time: new Date().toISOString(),
   });
 }

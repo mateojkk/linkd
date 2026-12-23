@@ -53,7 +53,7 @@ function readCookie(cookieHeader: string | null, name: string): string | null {
  * GET /api/auth/email?email=... or ?contractId=C...
  * Looks up whether an email or Smart Account contract is already linked.
  */
-export function GET(request: Request) {
+export async function GET(request: Request) {
   const rate = checkRelayRateLimit(`auth-email:${getClientKey(request)}`, 30, 60_000);
   if (!rate.allowed) {
     return NextResponse.json(
@@ -74,7 +74,7 @@ export function GET(request: Request) {
         { status: 400 }
       );
     }
-    const found = getEmailLinkByEmail(email);
+    const found = await getEmailLinkByEmail(email);
     if (!found) {
       return NextResponse.json({ ok: true, linked: false });
     }
@@ -97,7 +97,7 @@ export function GET(request: Request) {
         { status: 400 }
       );
     }
-    const found = getEmailLinkByContract(contractId);
+    const found = await getEmailLinkByContract(contractId);
     if (!found) {
       return NextResponse.json({ ok: true, linked: false });
     }
@@ -212,7 +212,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const result = linkEmailToPasskey({
+  const result = await linkEmailToPasskey({
     email,
     contractId,
     credentialId,
