@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import AddTestFunds from "@/components/AddTestFunds";
 import CreateLink from "@/components/CreateLink";
 import QrCode from "@/components/QrCode";
 import {
@@ -155,18 +156,13 @@ export default function OverviewPage() {
                   </div>
                 </div>
 
-                {(!usdcBalance || Number(usdcBalance.balance) === 0) && (
-                  <div className="wallet-actions">
-                    <a
-                      className="btn on-dark small-btn"
-                      href="https://faucet.circle.com"
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      Add test funds
-                    </a>
-                  </div>
-                )}
+                <div className="wallet-actions">
+                  <AddTestFunds
+                    address={walletAddress}
+                    className="on-dark small-btn"
+                    onSuccess={() => refreshAccount(walletAddress)}
+                  />
+                </div>
 
                 {showQr && (
                   <div className="wallet-qr-drawer">

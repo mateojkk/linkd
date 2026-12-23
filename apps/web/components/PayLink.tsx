@@ -7,12 +7,15 @@ import {
   deriveLinkStatusFromChain,
   explorerAddressUrl,
   explorerTxUrl,
+  getAccountBalances,
   payWithDemoSecret,
+  TESTNET_USDC_ISSUER,
   resolveLinkTokenContract,
   type LinkParams,
 } from "@/lib/linkd";
 import { payLinkWithSmartAccount } from "@/lib/smart-account";
 import { formatTokenAmount, parseTokenAmount } from "@linkd/core";
+import AddTestFunds from "@/components/AddTestFunds";
 import { useLinkdSession } from "@/components/Providers";
 
 type Status = {
@@ -41,6 +44,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
   const [signingIn, setSigningIn] = useState(false);
   const [paidTx, setPaidTx] = useState("");
   const [copiedField, setCopiedField] = useState("");
+  const [payerBalanceStroops, setPayerBalanceStroops] = useState<bigint | null>(null);
 
   const walletAddress = session.walletAddress;
 
@@ -70,6 +74,27 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
     void refresh(params);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paymentId]);
+
+  async function refreshPayerBalance() {
+    if (!walletAddress || !link || link.assetCode !== "USDC") {
+      setPayerBalanceStroops(null);
+      return;
+    }
+    try {
+      const balances = await getAccountBalances(walletAddress);
+      const usdc = balances.find(
+        (b) => b.code === "USDC" && b.issuer === TESTNET_USDC_ISSUER
+      );
+      setPayerBalanceStroops(usdc ? parseTokenAmount(usdc.balance) : 0n);
+    } catch {
+      setPayerBalanceStroops(null);
+    }
+  }
+
+  useEffect(() => {
+    void refreshPayerBalance();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [walletAddress, link?.assetCode, status?.remainingStroops]);
 
   async function copyText(key: string, value: string) {
     await navigator.clipboard.writeText(value);
@@ -364,6 +389,34 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
                   {truncateAddress(walletAddress)}
                 </span>
               </div>
+
+              {payerBalanceStroops !== null &&
+                status &&
+                payerBalanceStroops < status.remainingStroops && (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                      padding: "10px 12px",
+                      borderRadius: 10,
+                      background: "var(--surface-subtle)",
+                    }}
+                  >
+                    <span className="xs muted">
+                      Your balance is ${formatTokenAmount(payerBalanceStroops)} {link.assetCode}.
+                      Add test funds to cover this payment.
+                    </span>
+                    <AddTestFunds
+                      address={walletAddress}
+                      className="secondary small-btn"
+                      onSuccess={async () => {
+                        await refreshPayerBalance();
+                        await refresh(link);
+                      }}
+                    />
+                  </div>
+                )}
 
               <button
                 type="button"
