@@ -11,6 +11,7 @@ import {
   resolveLinkTokenContract,
   type LinkParams,
 } from "@/lib/linkd";
+import { fetchLinkMetadata, getConfiguredAgentApiUrl } from "@/lib/agent-api";
 import { payLinkWithSmartAccount } from "@/lib/smart-account";
 import { formatTokenAmount, parseTokenAmount } from "@linkd/core";
 import { useLinkdSession } from "@/components/Providers";
@@ -58,16 +59,43 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
   }
 
   useEffect(() => {
+    let cancelled = false;
     const params = decodeLinkHash(window.location.hash);
-    if (!params || params.paymentId !== paymentId) {
-      setError(
-        "This link is missing its parameters. Open the full payment URL you received."
-      );
-      setLoading(false);
+    if (params && params.paymentId === paymentId) {
+      setLink(params);
+      void refresh(params);
       return;
     }
-    setLink(params);
-    void refresh(params);
+    // Short link (/pay/ld_...) with no hash: fetch link parameters only from
+    // the metadata API. Payment status is still derived live from Stellar.
+    setLoading(true);
+    setError("");
+    void (async () => {
+      const meta = await fetchLinkMetadata(getConfiguredAgentApiUrl(), paymentId);
+      if (cancelled) return;
+      if (!meta || meta.paymentId !== paymentId) {
+        setError(
+          "This link is missing its parameters. Open the full payment URL you received."
+        );
+        setLoading(false);
+        return;
+      }
+      const fetched: LinkParams = {
+        paymentId: meta.paymentId,
+        recipient: meta.recipient,
+        assetCode: meta.assetCode,
+        assetIssuer: meta.assetIssuer,
+        amount: meta.amount,
+        description: meta.description,
+        expiresAt: meta.expiresAt,
+        singleUse: meta.singleUse,
+      };
+      setLink(fetched);
+      void refresh(fetched);
+    })();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paymentId]);
 
