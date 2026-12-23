@@ -107,6 +107,30 @@ CREATE TABLE IF NOT EXISTS payment_links (
    - `apps/api-x402/.env.example`
    - `render.yaml`
 
+### Task 4: Deploy `apps/api-x402` on Vercel & Connect Both Deployments
+
+The Vercel serverless adapter for `apps/api-x402` (`apps/api-x402/api/index.js` and `apps/api-x402/vercel.json`) is already merged on `master` (`80719e8`) and boots cleanly even without `OZ_API_KEY`.
+
+1. Import `mateojkk/linkd` on Vercel as a **second project** (for example `linkd-x402.vercel.app`):
+   - **Root Directory:** `apps/api-x402`
+   - **Framework Preset:** `Other`
+   - **Install Command:** `npm install --prefix ../..` (so the workspace resolves `@linkd/core` cleanly)
+   - **Build Command:** leave empty / skipped
+2. Add env vars on the **`apps/api-x402`** Vercel project:
+   - `DATABASE_URL`: same Neon/Supabase Postgres URI used by `linkd-live.vercel.app`
+   - `PUBLIC_BASE_URL`: `https://<your-x402-domain>` (optional; auto-detected from `VERCEL_PROJECT_PRODUCTION_URL`)
+   - `CORS_ORIGIN`: `https://linkd-live.vercel.app` (optional; defaults to `*` on testnet)
+   - `OZ_API_KEY`: optional free testnet key from `https://channels.openzeppelin.com/testnet/gen` to enable live OpenZeppelin facilitator settlement. Without it, `/health`, `/links`, `/delegations`, and HTTP `402` price discovery still work.
+3. Add env vars on the **`linkd-live.vercel.app`** (`apps/web`) Vercel project and redeploy:
+   - `DATABASE_URL`: same Postgres URI
+   - `NEXT_PUBLIC_AGENT_API_URL`: `https://<your-x402-domain>`
+   - `AGENT_API_URL`: `https://<your-x402-domain>`
+   - `LINKD_SESSION_SECRET`: random 32+ char string
+4. Verify live:
+   - `GET https://<your-x402-domain>/health` returns `200`.
+   - `GET https://linkd-live.vercel.app/api/health` returns `200` with `"database": "postgres"`.
+   - Creating a link on `/app` returns a clean short URL (`/pay/ld_...`) that works across devices, and probing the agent endpoint on `/app/agents` returns `HTTP 402`.
+
 ## Files Authorized vs Do Not Touch
 
 - **Authorized:**
@@ -147,6 +171,7 @@ CREATE TABLE IF NOT EXISTS payment_links (
   - Creating a passkey account links email into `user_accounts` and stores birth in `smart_account_births`.
   - Restarting the dev server keeps email sign-in, profile fields, and short links (`/pay/ld_...`) intact.
   - Zero `paid` / balance columns exist anywhere in `db/schema.sql`.
+- [ ] `apps/api-x402` deployed as a second Vercel project and connected to `linkd-live.vercel.app` via `NEXT_PUBLIC_AGENT_API_URL` and `AGENT_API_URL`.
 - [ ] Zero `.env` files, credentials, or connection strings committed.
 - [ ] Zero em dashes anywhere in added or edited files.
 - [ ] Work on a feature branch (e.g. `feat/postgres-metadata-db`) and open a PR into `master`.
