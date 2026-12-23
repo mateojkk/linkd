@@ -34,7 +34,7 @@ export async function GET(request: Request) {
   if (!contractId) {
     return NextResponse.json({ ok: false, error: "Not authenticated." }, { status: 401 });
   }
-  const rec = getEmailLinkByContract(contractId);
+  const rec = await getEmailLinkByContract(contractId);
   if (!rec) {
     return NextResponse.json({
       ok: true,
@@ -88,7 +88,7 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ ok: false, error: "Invalid JSON body." }, { status: 400 });
   }
 
-  const result = updateUserProfile(contractId, {
+  const result = await updateUserProfile(contractId, {
     displayName: body.displayName,
     username: body.username,
     bio: body.bio,

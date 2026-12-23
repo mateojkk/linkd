@@ -491,7 +491,7 @@ export async function POST(request: Request) {
       if (polled.status === "SUCCESS" && fnCheck.kind === "deploy" && polled.ledger) {
         const birth = extractBirthFromCreateHostFunction(hostFunction, networkPassphrase);
         if (birth) {
-          recordSmartAccountBirth({
+          await recordSmartAccountBirth({
             ...birth,
             creationTransactionHash: sendRes.hash,
             creationLedger: polled.ledger,

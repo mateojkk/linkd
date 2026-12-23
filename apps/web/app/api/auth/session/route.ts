@@ -395,7 +395,7 @@ export async function POST(request: Request) {
     { sub: contractId, mode: "smart-account", exp: nowSec + SESSION_TTL_SEC },
     secret
   );
-  const linked = getEmailLinkByContract(contractId);
+  const linked = await getEmailLinkByContract(contractId);
   const res = NextResponse.json({
     ok: true,
     mode: "smart-account",
