@@ -432,7 +432,7 @@ export function createApp(options = {}) {
         verifiedOnChain: r.verifiedOnChain,
       }));
     }
-    void store.save({ links: serialLinks, receipts: serialReceipts });
+    return store.save({ links: serialLinks, receipts: serialReceipts });
   }
 
   app.use(async (_req, _res, next) => {
@@ -559,7 +559,7 @@ export function createApp(options = {}) {
       }
 
       registerLink(link);
-      persistMetadata();
+      await persistMetadata();
       const pub = toPublicJSON(link);
       res.status(201).json({
         ...pub,
@@ -666,7 +666,7 @@ export function createApp(options = {}) {
         verifiedOnChain: true,
       };
       agentSettlements.set(link.id, [...(agentSettlements.get(link.id) || []), record]);
-      persistMetadata();
+      await persistMetadata();
 
       const derivation = await deriveLinkStatus(link);
       const explorerBase = network.includes("pubnet")
