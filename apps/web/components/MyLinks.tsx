@@ -10,6 +10,7 @@ import {
   type StoredLink,
 } from "@/lib/links-store";
 import { deriveLinkStatusFromChain } from "@/lib/linkd";
+import { fetchRecipientLinks, getConfiguredAgentApiUrl } from "@/lib/agent-api";
 import { formatTokenAmount, parseTokenAmount } from "@linkd/core";
 import QrCode from "@/components/QrCode";
 
@@ -30,7 +31,7 @@ const FILTERS: Array<{ key: FilterKey; label: string }> = [
   { key: "expired", label: "Expired" },
 ];
 
-export default function MyLinks() {
+export default function MyLinks({ walletAddress }: { walletAddress?: string | null }) {
   const [rows, setRows] = useState<Row[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -40,7 +41,27 @@ export default function MyLinks() {
 
   const refresh = useCallback(async () => {
     setSyncing(true);
-    const links = loadLinks();
+    const localLinks = loadLinks();
+    const apiUrl = getConfiguredAgentApiUrl();
+    const backendLinks =
+      apiUrl && walletAddress ? await fetchRecipientLinks(apiUrl, walletAddress) : [];
+    const seen = new Set(localLinks.map((l) => l.paymentId));
+    const links: StoredLink[] = [
+      ...localLinks,
+      ...backendLinks
+        .filter((l) => !seen.has(l.paymentId))
+        .map((l) => ({
+          paymentId: l.paymentId,
+          recipient: l.recipient,
+          assetCode: l.assetCode,
+          assetIssuer: l.assetIssuer,
+          amount: l.amount,
+          description: l.description,
+          expiresAt: l.expiresAt,
+          singleUse: l.singleUse,
+          createdAt: 0,
+        })),
+    ];
     const derived = await Promise.all(
       links.map(async (link) => {
         try {
@@ -59,7 +80,7 @@ export default function MyLinks() {
     setRows(derived);
     setLoaded(true);
     setSyncing(false);
-  }, []);
+  }, [walletAddress]);
 
   useEffect(() => {
     void refresh();
@@ -145,7 +166,7 @@ export default function MyLinks() {
           <div style={{ fontWeight: 500, fontSize: 15 }}>No payment links yet</div>
           <p className="small muted" style={{ margin: "6px auto 0", maxWidth: 400 }}>
             Create your first USDC link in the studio panel. It will appear here with live on-chain
-            verification. Saved locally in this browser during testnet beta.
+            verification, on this device and across devices when the metadata API is configured.
           </p>
         </div>
       ) : (

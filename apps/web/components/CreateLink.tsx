@@ -106,6 +106,7 @@ export default function CreateLink({
       // stateless link creation always succeeds even when api-x402 is offline.
       const apiUrl = getConfiguredAgentApiUrl();
       let agentResourceUrl: string | null = null;
+      let shareUrl = full;
       if (apiUrl) {
         const reg = await registerAgentLink(apiUrl, {
           recipient: params.recipient,
@@ -116,10 +117,15 @@ export default function CreateLink({
           singleUse: params.singleUse,
         });
         agentResourceUrl = reg?.agentResourceUrl || null;
+        if (reg?.payUrl) {
+          shareUrl = reg.payUrl.startsWith("http")
+            ? reg.payUrl
+            : `${window.location.origin}${reg.payUrl.startsWith("/") ? "" : "/"}${reg.payUrl}`;
+        }
       }
 
       setCreated({
-        url: full,
+        url: shareUrl,
         paymentId: link.paymentId,
         amount: params.amount,
         assetCode: params.assetCode,

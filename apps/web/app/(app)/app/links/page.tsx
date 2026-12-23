@@ -4,7 +4,7 @@ import MyLinks from "@/components/MyLinks";
 import { useWalletAccount } from "@/lib/use-wallet";
 
 export default function LinksPage() {
-  const { session } = useWalletAccount({ loadActivity: false });
+  const { session, walletAddress } = useWalletAccount({ loadActivity: false });
 
   if (!session.ready || !session.authenticated) {
     return (
@@ -23,7 +23,7 @@ export default function LinksPage() {
   return (
     <div className="app-wrap-medium">
       <section className="card">
-        <MyLinks />
+        <MyLinks walletAddress={walletAddress} />
       </section>
     </div>
   );
