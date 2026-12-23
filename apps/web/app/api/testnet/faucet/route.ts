@@ -1,4 +1,3 @@
-import https from "node:https";
 import { NextResponse } from "next/server";
 import {
   Account,
@@ -15,6 +14,13 @@ import {
 } from "@stellar/stellar-sdk";
 import { isValidStellarAddress, parseTokenAmount } from "@linkd/core";
 import { checkRelayRateLimit, validateRelayOrigin } from "@/lib/relay-policy";
+import {
+  fundViaFriendbotIpv4,
+  loadHorizonAccountIpv4,
+  sorobanRpcCall,
+  submitHorizonTxIpv4,
+  type HorizonAccountData,
+} from "@/lib/stellar-https";
 
 export const dynamic = "force-dynamic";
 
@@ -39,93 +45,20 @@ type FaucetGlobal = typeof globalThis & {
   __linkdFaucetQueue?: Promise<unknown>;
 };
 
-interface HttpResult {
-  status: number;
-  body: string;
-}
-
-/**
- * Use node:https with explicit family: 4 to bypass Node undici IPv6
- * happy-eyeballs timeouts against Horizon, Friendbot, and Soroban RPC.
- */
-function httpsRequestIpv4(
-  urlStr: string,
-  options?: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number }
-): Promise<HttpResult> {
-  return new Promise((resolve, reject) => {
-    const parsed = new URL(urlStr);
-    const req = https.request(
-      {
-        hostname: parsed.hostname,
-        port: parsed.port || 443,
-        path: `${parsed.pathname}${parsed.search}`,
-        method: options?.method || "GET",
-        headers: options?.headers,
-        family: 4,
-        timeout: options?.timeoutMs ?? 20000,
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (c: Buffer) => chunks.push(c));
-        res.on("end", () => {
-          resolve({
-            status: res.statusCode || 0,
-            body: Buffer.concat(chunks).toString("utf8"),
-          });
-        });
-      }
-    );
-    req.on("timeout", () => req.destroy(new Error(`HTTPS request timed out: ${parsed.hostname}`)));
-    req.on("error", reject);
-    if (options?.body) req.write(options.body);
-    req.end();
-  });
-}
-
-async function rpcCall(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const res = await httpsRequestIpv4(RPC_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-  });
-  if (res.status < 200 || res.status >= 300) {
-    throw new Error(`Soroban RPC ${method} returned HTTP ${res.status}`);
-  }
-  return JSON.parse(res.body) as Record<string, unknown>;
-}
-
-interface HorizonAccountData {
-  sequence: string;
-  balances: Array<{ asset_code?: string; asset_issuer?: string; balance: string }>;
+async function rpcCall(method: string, params: Record<string, unknown>) {
+  return sorobanRpcCall(RPC_URL, method, params);
 }
 
 async function loadHorizonAccount(address: string): Promise<HorizonAccountData | null> {
-  const res = await httpsRequestIpv4(`${HORIZON_URL}/accounts/${address}`);
-  if (res.status === 404) return null;
-  if (res.status < 200 || res.status >= 300) {
-    throw new Error(`Horizon GET /accounts returned HTTP ${res.status}`);
-  }
-  return JSON.parse(res.body) as HorizonAccountData;
+  return loadHorizonAccountIpv4(HORIZON_URL, address);
 }
 
 async function submitHorizonTx(txXdr: string): Promise<{ hash: string }> {
-  const form = `tx=${encodeURIComponent(txXdr)}`;
-  const res = await httpsRequestIpv4(`${HORIZON_URL}/transactions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      "Content-Length": String(Buffer.byteLength(form)),
-    },
-    body: form,
-    timeoutMs: 30000,
-  });
-  const json = JSON.parse(res.body) as { hash?: string; title?: string; extras?: { result_codes?: unknown } };
-  if (res.status < 200 || res.status >= 300 || !json.hash) {
-    throw new Error(
-      `Horizon submit failed (${res.status}): ${json.title || JSON.stringify(json.extras?.result_codes || res.body.slice(0, 200))}`
-    );
-  }
-  return { hash: json.hash };
+  return submitHorizonTxIpv4(HORIZON_URL, txXdr);
+}
+
+async function fundViaFriendbot(publicKey: string): Promise<void> {
+  return fundViaFriendbotIpv4(publicKey);
 }
 
 function isTestnet(): boolean {
@@ -156,22 +89,6 @@ function getClientKey(request: Request): string {
   const fwd = request.headers.get("x-forwarded-for");
   if (fwd) return fwd.split(",")[0].trim() || "unknown";
   return request.headers.get("x-real-ip")?.trim() || "local";
-}
-
-async function fundViaFriendbot(publicKey: string): Promise<void> {
-  let lastErr: unknown;
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      const res = await httpsRequestIpv4(`https://friendbot.stellar.org?addr=${publicKey}`);
-      if (res.status >= 200 && res.status < 300) return;
-      if (res.status === 400) return;
-      lastErr = new Error(`Friendbot returned HTTP ${res.status}`);
-    } catch (err) {
-      lastErr = err;
-    }
-    await new Promise((r) => setTimeout(r, 800 * attempt));
-  }
-  throw lastErr instanceof Error ? lastErr : new Error("Friendbot funding failed.");
 }
 
 async function ensureDistributorUsdc(distributor: Keypair): Promise<HorizonAccountData> {

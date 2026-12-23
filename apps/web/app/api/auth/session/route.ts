@@ -1,5 +1,3 @@
-import dns from "node:dns";
-import net from "node:net";
 import { NextResponse } from "next/server";
 import {
   Account,
@@ -9,7 +7,6 @@ import {
   Networks,
   TransactionBuilder,
   nativeToScVal,
-  rpc,
   scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
@@ -21,20 +18,8 @@ import {
   signSessionValue,
   verifySessionValue,
 } from "@/lib/session-cookie";
-
-// Avoid IPv6 happy-eyeballs timeouts on Linux hosts.
-try {
-  dns.setDefaultResultOrder("ipv4first");
-} catch {
-  // Older Node without setDefaultResultOrder.
-}
-try {
-  if (typeof net.setDefaultAutoSelectFamily === "function") {
-    net.setDefaultAutoSelectFamily(false);
-  }
-} catch {
-  // Ignore on runtimes without setDefaultAutoSelectFamily.
-}
+import { getEmailLinkByContract } from "@/lib/smart-account-births";
+import { sorobanRpcCall } from "@/lib/stellar-https";
 
 const CONTRACT_ADDRESS_RE = /^C[A-Z2-7]{55}$/;
 const DUMMY_SOURCE_ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
@@ -85,22 +70,8 @@ async function verifySmartAccountOnChain(
     })
   ).toXDR("base64");
 
-  const res = await fetch(getRpcUrl(), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "getLedgerEntries",
-      params: { keys: [key] },
-    }),
-    signal: AbortSignal.timeout(12000),
-  });
-  if (!res.ok) {
-    throw new Error(`Soroban RPC returned HTTP ${res.status}`);
-  }
-  const json = (await res.json()) as { result?: { entries?: Array<{ xdr?: string }> } };
-  const entry = json.result?.entries?.[0];
+  const json = await sorobanRpcCall(getRpcUrl(), "getLedgerEntries", { keys: [key] }, 12000);
+  const entry = (json.result as { entries?: Array<{ xdr?: string }> } | undefined)?.entries?.[0];
   if (!entry?.xdr) {
     return { exists: false, isAcceptedSmartAccount: false };
   }
@@ -150,7 +121,6 @@ function derToRawP256Signature(der: Uint8Array): Uint8Array | null {
 }
 
 async function readOnChainWebAuthnKeys(contractId: string): Promise<Uint8Array[]> {
-  const server = new rpc.Server(getRpcUrl());
   const contract = new Contract(contractId);
   const dummy = new Account(DUMMY_SOURCE_ACCOUNT, "0");
   const tx = new TransactionBuilder(dummy, {
@@ -161,11 +131,19 @@ async function readOnChainWebAuthnKeys(contractId: string): Promise<Uint8Array[]
     .setTimeout(30)
     .build();
 
-  const sim = await server.simulateTransaction(tx);
-  if (!rpc.Api.isSimulationSuccess(sim) || !sim.result?.retval) {
+  const simJson = await sorobanRpcCall(getRpcUrl(), "simulateTransaction", {
+    transaction: tx.toXDR(),
+  }, 12000);
+  const simRes = simJson.result as
+    | { error?: string; results?: Array<{ xdr?: string }> }
+    | undefined;
+  const retvalXdr = simRes?.results?.[0]?.xdr;
+  if (!simRes || simRes.error || !retvalXdr) {
     return [];
   }
-  const native = scValToNative(sim.result.retval) as { signers?: unknown[] } | null;
+  const native = scValToNative(xdr.ScVal.fromXDR(retvalXdr, "base64")) as {
+    signers?: unknown[];
+  } | null;
   const signers = Array.isArray(native?.signers) ? native.signers : [];
   const pubkeys: Uint8Array[] = [];
   for (const s of signers) {
@@ -417,7 +395,13 @@ export async function POST(request: Request) {
     { sub: contractId, mode: "smart-account", exp: nowSec + SESSION_TTL_SEC },
     secret
   );
-  const res = NextResponse.json({ ok: true, mode: "smart-account", contractId });
+  const linkedEmail = getEmailLinkByContract(contractId)?.email || null;
+  const res = NextResponse.json({
+    ok: true,
+    mode: "smart-account",
+    contractId,
+    email: linkedEmail,
+  });
   res.cookies.set("linkd_party", cookieToken, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",

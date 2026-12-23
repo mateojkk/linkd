@@ -1,5 +1,7 @@
 # Linkd Frontend Brief
 
+> **Status update (2026-12-23):** Tasks 1 to 4 below are complete and merged on `master`! Your next assignment is **[`DB-BRIEF.md`](./DB-BRIEF.md)** (wiring Postgres via `DATABASE_URL` with zero-secret local fallback).
+
 Welcome to **Linkd** (payment links for people and AI agents on Stellar), built for **Stellar Hacks: Full Orbit** (deadline: **2026-12-29 12:00 UTC-8**).
 
 **Read these three files first:** [`brief.md`](./brief.md), [`rules.md`](./rules.md), and [`AGENTS.md`](./AGENTS.md).

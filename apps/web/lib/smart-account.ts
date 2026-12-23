@@ -6,7 +6,15 @@
 // Soroban contract account (C...). Transactions are fee-sponsored via our
 // same-origin relayer route (/api/smart-account/relay).
 
-import { Address, Networks, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
+import {
+  Address,
+  Networks,
+  Operation,
+  contract,
+  nativeToScVal,
+  rpc,
+  xdr,
+} from "@stellar/stellar-sdk";
 import { parseTokenAmount } from "@linkd/core";
 import { IndexedDBStorage, SmartAccountKit } from "smart-account-kit";
 
@@ -96,9 +104,135 @@ export function getSmartAccountKit(): SmartAccountKit {
     rpName: "Linkd",
     storage: new IndexedDBStorage(),
     relayerUrl: `${window.location.origin}/api/smart-account/relay`,
+    indexerUrl: `${window.location.origin}/api/smart-account/indexer`,
   });
 
   return cachedKit;
+}
+
+export interface SavedPasskeyAccount {
+  credentialId: string;
+  contractId: string;
+  nickname?: string;
+  deploymentStatus?: string;
+  deploymentError?: string;
+  createdAt?: number;
+}
+
+/**
+ * List passkey Smart Accounts saved in this browser's IndexedDB storage.
+ */
+export async function listSavedCredentials(): Promise<SavedPasskeyAccount[]> {
+  if (!isWebAuthnAvailable()) return [];
+  try {
+    const kit = getSmartAccountKit();
+    const creds = await kit.credentials.getAll();
+    return creds.map((c) => ({
+      credentialId: c.credentialId,
+      contractId: c.contractId,
+      nickname: c.nickname,
+      deploymentStatus: c.deploymentStatus,
+      deploymentError: c.deploymentError,
+      createdAt: c.createdAt,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Finish deploying a passkey Smart Account whose initial deployment was
+ * interrupted or failed earlier.
+ */
+export async function resumePendingCredential(
+  credentialId: string
+): Promise<{ contractId: string; credentialId: string }> {
+  const kit = getSmartAccountKit();
+  const res = await kit.credentials.deploy(credentialId, { autoSubmit: true });
+  if (res.submitResult && !res.submitResult.success) {
+    throw new Error(
+      res.submitResult.error?.message ||
+        "Could not deploy your pending Smart Account on Stellar testnet."
+    );
+  }
+  return { contractId: res.contractId, credentialId };
+}
+
+/**
+ * Convert WebAuthn and SmartAccountKit errors into clear, actionable copy.
+ */
+export function formatPasskeyError(err: unknown): string {
+  const name = err instanceof Error ? err.name : "";
+  const msg = err instanceof Error ? err.message : String(err || "");
+  const lower = msg.toLowerCase();
+
+  if (
+    name === "NotAllowedError" ||
+    lower.includes("not allowed") ||
+    lower.includes("operation either timed out or was not allowed") ||
+    lower.includes("ceremony was cancelled") ||
+    lower.includes("user cancelled")
+  ) {
+    return "Passkey prompt was cancelled or timed out. Click the button again to retry.";
+  }
+  if (name === "InvalidStateError") {
+    return "That passkey already exists on this device. Switch to Sign in to use it.";
+  }
+  if (lower.includes("no passkey found") || lower.includes("no smart account found")) {
+    return "No deployed Linkd account matched that passkey. Try Create account instead.";
+  }
+  if (lower.includes("not found on-chain") || lower.includes("may not have been deployed")) {
+    return "This passkey was created earlier but its account was not deployed yet. Click Finish setup to complete it.";
+  }
+  if (lower.includes("schema-2") || lower.includes("birth claim")) {
+    return "Could not verify this account's deployment history on Stellar yet. Wait a moment and try again.";
+  }
+  if (lower.includes("network") || lower.includes("failed to fetch") || lower.includes("timed out")) {
+    return "Network connection to Stellar testnet timed out. Check your connection and try again.";
+  }
+  if (lower.includes("relayer") || lower.includes("sponsor")) {
+    return msg || "The fee-sponsoring relayer could not submit this transaction. Try again.";
+  }
+  return msg || "Passkey action failed. Please try again.";
+}
+
+/**
+ * Build a direct contract invocation (non-admin) matching smart-account-kit's
+ * canonical direct-call model so our relay allowlist permits it directly
+ * without wrapping in smartAccount.execute().
+ */
+async function buildDirectContractCall(
+  kit: SmartAccountKit,
+  contractId: string,
+  functionName: string,
+  args: xdr.ScVal[]
+) {
+  const hostFunc = xdr.HostFunction.hostFunctionTypeInvokeContract(
+    new xdr.InvokeContractArgs({
+      contractAddress: Address.fromString(contractId).toScAddress(),
+      functionName,
+      args,
+    })
+  );
+  const tx = await contract.AssembledTransaction.buildWithOp(
+    Operation.invokeHostFunction({
+      func: hostFunc,
+      auth: [],
+    }),
+    {
+      contractId,
+      networkPassphrase: STELLAR_NETWORK_PASSPHRASE,
+      rpcUrl: STELLAR_RPC_URL,
+      server: kit.rpc,
+      timeoutInSeconds: 30,
+      method: functionName,
+      parseResultXdr: (val) => val,
+    }
+  );
+  if (tx.simulation && rpc.Api.isSimulationError(tx.simulation)) {
+    throw new Error(`${functionName}() simulation failed: ${tx.simulation.error}`);
+  }
+  return tx;
 }
 
 /**
@@ -195,12 +329,13 @@ export async function grantAgentAllowance(params: {
   const latest = await server.getLatestLedger();
   const liveUntilLedger = latest.sequence + 518_400; // ~30 days
 
-  const approveRes = await kit.executeAndSubmit(tokenContract, "approve", [
+  const approveTx = await buildDirectContractCall(kit, tokenContract, "approve", [
     new Address(payer).toScVal(),
     new Address(ALLOWANCE_CONTRACT_ID).toScVal(),
     nativeToScVal(maxTotalStroops, { type: "i128" }),
     nativeToScVal(liveUntilLedger, { type: "u32" }),
   ]);
+  const approveRes = await kit.signAndSubmit(approveTx);
   if (!approveRes.success) {
     throw new Error(approveRes.error?.message || "Token approve() failed.");
   }
@@ -213,7 +348,7 @@ export async function grantAgentAllowance(params: {
     ? new Address(params.recipientFilter).toScVal()
     : xdr.ScVal.scvVoid();
 
-  const grantRes = await kit.executeAndSubmit(ALLOWANCE_CONTRACT_ID, "grant_allowance", [
+  const grantTx = await buildDirectContractCall(kit, ALLOWANCE_CONTRACT_ID, "grant_allowance", [
     new Address(payer).toScVal(),
     new Address(params.agent).toScVal(),
     new Address(tokenContract).toScVal(),
@@ -223,6 +358,7 @@ export async function grantAgentAllowance(params: {
     filterVal,
     nativeToScVal(params.singleUseOnly !== false, { type: "bool" }),
   ]);
+  const grantRes = await kit.signAndSubmit(grantTx);
   if (!grantRes.success) {
     throw new Error(grantRes.error?.message || "grant_allowance() failed.");
   }
@@ -246,11 +382,12 @@ export async function revokeAgentAllowance(params: {
   }
 
   const tokenContract = params.tokenContract || USDC_TOKEN_CONTRACT;
-  const res = await kit.executeAndSubmit(ALLOWANCE_CONTRACT_ID, "revoke_allowance", [
+  const revokeTx = await buildDirectContractCall(kit, ALLOWANCE_CONTRACT_ID, "revoke_allowance", [
     new Address(kit.contractId).toScVal(),
     new Address(params.agent).toScVal(),
     new Address(tokenContract).toScVal(),
   ]);
+  const res = await kit.signAndSubmit(revokeTx);
   if (!res.success) {
     throw new Error(res.error?.message || "revoke_allowance() failed.");
   }

@@ -9,3 +9,5 @@ dist/
 target/
 .linkd-data.json
 .linkd-data.json.tmp
+.linkd-smart-accounts.json
+.linkd-smart-accounts.json.tmp*

@@ -180,6 +180,46 @@ describe("relay-policy", () => {
     const okRevokeRes = validateRelayHostFunction(okRevoke, [DUMMY_AUTH]);
     assert.equal(okRevokeRes.ok, true);
     assert.equal(okRevokeRes.kind, "allowance");
+
+    // grant_allowance() (8 args) allowed on LinkdAgentAllowance
+    const okGrant = xdr.HostFunction.hostFunctionTypeInvokeContract(
+      new xdr.InvokeContractArgs({
+        contractAddress: new Address(DEFAULT_ALLOWANCE_CONTRACT_ID).toScAddress(),
+        functionName: "grant_allowance",
+        args: [
+          new Address(from).toScVal(),
+          new Address(to).toScVal(),
+          new Address(DEFAULT_ALLOWED_TOKEN_CONTRACTS[0]).toScVal(),
+          nativeToScVal(10_000_000n, { type: "i128" }),
+          nativeToScVal(5_000_000n, { type: "i128" }),
+          nativeToScVal(0n, { type: "u64" }),
+          xdr.ScVal.scvVoid(),
+          nativeToScVal(true, { type: "bool" }),
+        ],
+      })
+    ).toXDR("base64");
+    const okGrantRes = validateRelayHostFunction(okGrant, [DUMMY_AUTH]);
+    assert.equal(okGrantRes.ok, true);
+    assert.equal(okGrantRes.kind, "allowance");
+
+    // pay_direct() (6 args) allowed on LinkdAgentAllowance
+    const okPayDirect = xdr.HostFunction.hostFunctionTypeInvokeContract(
+      new xdr.InvokeContractArgs({
+        contractAddress: new Address(DEFAULT_ALLOWANCE_CONTRACT_ID).toScAddress(),
+        functionName: "pay_direct",
+        args: [
+          new Address(from).toScVal(),
+          new Address(DEFAULT_ALLOWED_TOKEN_CONTRACTS[0]).toScVal(),
+          new Address(to).toScVal(),
+          nativeToScVal(1_000_000n, { type: "i128" }),
+          nativeToScVal("ld_0123456789abcdef", { type: "string" }),
+          nativeToScVal(true, { type: "bool" }),
+        ],
+      })
+    ).toXDR("base64");
+    const okPayDirectRes = validateRelayHostFunction(okPayDirect, [DUMMY_AUTH]);
+    assert.equal(okPayDirectRes.ok, true);
+    assert.equal(okPayDirectRes.kind, "allowance");
   });
 
   it("rate limits excessive relay calls", () => {

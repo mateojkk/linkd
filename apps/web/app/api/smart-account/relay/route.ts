@@ -1,5 +1,3 @@
-import dns from "node:dns";
-import net from "node:net";
 import { NextResponse } from "next/server";
 import {
   Account,
@@ -9,7 +7,6 @@ import {
   Networks,
   Operation,
   TransactionBuilder,
-  rpc,
   xdr,
 } from "@stellar/stellar-sdk";
 import {
@@ -21,20 +18,15 @@ import {
   validateRelayHostFunction,
   validateRelayOrigin,
 } from "@/lib/relay-policy";
-
-// Avoid IPv6 happy-eyeballs timeouts in Node undici on Linux hosts.
-try {
-  dns.setDefaultResultOrder("ipv4first");
-} catch {
-  // Older Node without setDefaultResultOrder.
-}
-try {
-  if (typeof net.setDefaultAutoSelectFamily === "function") {
-    net.setDefaultAutoSelectFamily(false);
-  }
-} catch {
-  // Ignore on runtimes without setDefaultAutoSelectFamily.
-}
+import {
+  extractBirthFromCreateHostFunction,
+  recordSmartAccountBirth,
+} from "@/lib/smart-account-births";
+import {
+  fundViaFriendbotIpv4,
+  loadHorizonAccountIpv4,
+  sorobanRpcCall,
+} from "@/lib/stellar-https";
 
 export const dynamic = "force-dynamic";
 
@@ -116,64 +108,42 @@ function getClientKey(request: Request): string {
   return request.headers.get("x-real-ip")?.trim() || "local";
 }
 
-async function fetchJsonRpc(
-  rpcUrl: string,
-  method: string,
-  params: Record<string, unknown>
-): Promise<Record<string, unknown>> {
-  const res = await fetch(rpcUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!res.ok) throw new Error(`RPC ${method} failed with HTTP ${res.status}`);
-  return (await res.json()) as Record<string, unknown>;
+function getHorizonUrl(): string {
+  return (
+    process.env.NEXT_PUBLIC_STELLAR_HORIZON ||
+    (getNetwork() === "stellar:pubnet"
+      ? "https://horizon.stellar.org"
+      : "https://horizon-testnet.stellar.org")
+  );
 }
 
-async function ensureSponsorAccount(server: rpc.Server, sponsor: Keypair) {
-  try {
-    return await server.getAccount(sponsor.publicKey());
-  } catch {
-    let funded = false;
-    let lastError: unknown;
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        const res = await fetch(
-          `https://friendbot.stellar.org?addr=${sponsor.publicKey()}`,
-          { signal: AbortSignal.timeout(15000) }
-        );
-        if (res.ok || res.status === 400) {
-          funded = true;
-          break;
-        }
-        lastError = new Error(`Friendbot returned HTTP ${res.status}`);
-      } catch (err) {
-        lastError = err;
-      }
-      await new Promise((r) => setTimeout(r, 800 * attempt));
-    }
-    if (!funded) {
-      throw lastError instanceof Error
-        ? lastError
-        : new Error("Failed to fund testnet sponsor account via Friendbot.");
-    }
-    await new Promise((r) => setTimeout(r, 2500));
-    return server.getAccount(sponsor.publicKey());
+async function ensureSponsorSequence(sponsor: Keypair): Promise<string> {
+  const horizonUrl = getHorizonUrl();
+  const existing = await loadHorizonAccountIpv4(horizonUrl, sponsor.publicKey());
+  if (existing) return existing.sequence;
+
+  await fundViaFriendbotIpv4(sponsor.publicKey());
+  for (let i = 0; i < 6; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const funded = await loadHorizonAccountIpv4(horizonUrl, sponsor.publicKey());
+    if (funded) return funded.sequence;
   }
+  throw new Error("Testnet sponsor account not visible on Horizon after Friendbot funding.");
 }
 
 async function pollTxConfirmation(
   rpcUrl: string,
   txHash: string,
-  maxAttempts = 25
-): Promise<{ status: "SUCCESS" | "FAILED" | "PENDING"; error?: string }> {
+  maxAttempts = 16
+): Promise<{ status: "SUCCESS" | "FAILED" | "PENDING"; ledger?: number; error?: string }> {
   for (let i = 0; i < maxAttempts; i++) {
-    await new Promise((r) => setTimeout(r, 1000));
+    await new Promise((r) => setTimeout(r, 500));
     try {
-      const json = await fetchJsonRpc(rpcUrl, "getTransaction", { hash: txHash });
-      const result = json.result as { status?: string; resultXdr?: string } | undefined;
-      if (result?.status === "SUCCESS") return { status: "SUCCESS" };
+      const json = await sorobanRpcCall(rpcUrl, "getTransaction", { hash: txHash }, 10000);
+      const result = json.result as { status?: string; ledger?: number; resultXdr?: string } | undefined;
+      if (result?.status === "SUCCESS") {
+        return { status: "SUCCESS", ledger: result.ledger };
+      }
       if (result?.status === "FAILED") {
         return {
           status: "FAILED",
@@ -181,7 +151,7 @@ async function pollTxConfirmation(
         };
       }
     } catch {
-      // Transient RPC poll error; retry until maxAttempts.
+      // Transient RPC poll error; keep polling.
     }
   }
   return { status: "PENDING" };
@@ -389,13 +359,11 @@ export async function POST(request: Request) {
   // Mode 3 (Testnet default): Zero-secret sponsor account funded via Friendbot.
   const rpcUrl = getRpcUrl();
   const networkPassphrase = getNetworkPassphrase();
-  const server = new rpc.Server(rpcUrl);
   const sponsor = getTestnetSponsor();
 
   return serializeSponsor(async () => {
     try {
-      const account = await ensureSponsorAccount(server, sponsor);
-      const baseSequence = account.sequenceNumber();
+      const baseSequence = await ensureSponsorSequence(sponsor);
       const hostFunction = xdr.HostFunction.fromXDR(body.func!, "base64");
       const authEntries = authList.map((a) =>
         xdr.SorobanAuthorizationEntry.fromXDR(a, "base64")
@@ -418,13 +386,22 @@ export async function POST(request: Request) {
       }
       const simTx = simBuilder.setTimeout(60).build();
 
-      const sim = await server.simulateTransaction(simTx);
-      if (rpc.Api.isSimulationError(sim)) {
+      const simJson = await sorobanRpcCall(rpcUrl, "simulateTransaction", {
+        transaction: simTx.toXDR(),
+      });
+      const simRes = simJson.result as
+        | {
+            error?: string;
+            minResourceFee?: string;
+            transactionData?: string;
+          }
+        | undefined;
+      if (!simRes || simRes.error || !simRes.transactionData) {
         return clearMemoCookie(
           NextResponse.json(
             {
               success: false,
-              error: sim.error || "Transaction simulation failed.",
+              error: simRes?.error || "Transaction simulation failed.",
               errorCode: "SIMULATION_FAILED",
             },
             { status: 400 }
@@ -433,7 +410,7 @@ export async function POST(request: Request) {
       }
 
       // 5. Enforce resource fee ceiling so a single call cannot drain sponsor XLM.
-      const minResourceFee = BigInt(sim.minResourceFee || "0");
+      const minResourceFee = BigInt(simRes.minResourceFee || "0");
       if (minResourceFee > MAX_SPONSORED_RESOURCE_FEE) {
         return clearMemoCookie(
           NextResponse.json(
@@ -448,6 +425,10 @@ export async function POST(request: Request) {
       }
 
       const totalFee = (BigInt(BASE_FEE) + minResourceFee + 100_000n).toString();
+      const sorobanData = xdr.SorobanTransactionData.fromXDR(
+        simRes.transactionData,
+        "base64"
+      );
       const finalBuilder = new TransactionBuilder(
         new Account(sponsor.publicKey(), baseSequence),
         {
@@ -461,18 +442,25 @@ export async function POST(request: Request) {
             auth: authEntries,
           })
         )
-        .setSorobanData(sim.transactionData.build());
+        .setSorobanData(sorobanData);
       if (validMemo) {
         finalBuilder.addMemo(Memo.text(validMemo));
       }
       const finalTx = finalBuilder.setTimeout(60).build();
       finalTx.sign(sponsor);
 
-      const sendRes = await server.sendTransaction(finalTx);
-      if (sendRes.status === "ERROR" || sendRes.status === "TRY_AGAIN_LATER") {
-        const errResult = sendRes.errorResult
-          ? sendRes.errorResult.toXDR("base64")
-          : sendRes.status;
+      const sendJson = await sorobanRpcCall(rpcUrl, "sendTransaction", {
+        transaction: finalTx.toXDR(),
+      });
+      const sendRes = sendJson.result as
+        | { hash?: string; status?: string; errorResultXdr?: string }
+        | undefined;
+      if (
+        !sendRes?.hash ||
+        sendRes.status === "ERROR" ||
+        sendRes.status === "TRY_AGAIN_LATER"
+      ) {
+        const errResult = sendRes?.errorResultXdr || sendRes?.status || "UNKNOWN";
         return clearMemoCookie(
           NextResponse.json(
             {
@@ -500,11 +488,23 @@ export async function POST(request: Request) {
         );
       }
 
+      if (polled.status === "SUCCESS" && fnCheck.kind === "deploy" && polled.ledger) {
+        const birth = extractBirthFromCreateHostFunction(hostFunction, networkPassphrase);
+        if (birth) {
+          recordSmartAccountBirth({
+            ...birth,
+            creationTransactionHash: sendRes.hash,
+            creationLedger: polled.ledger,
+          });
+        }
+      }
+
       return clearMemoCookie(
         NextResponse.json({
           success: true,
           hash: sendRes.hash,
           status: polled.status,
+          ledger: polled.ledger,
         })
       );
     } catch (err) {
