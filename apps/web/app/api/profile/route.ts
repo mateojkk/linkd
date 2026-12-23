@@ -1,0 +1,123 @@
+import { NextResponse } from "next/server";
+import { validateRelayOrigin } from "@/lib/relay-policy";
+import { getSessionSecret, verifySessionValue } from "@/lib/session-cookie";
+import {
+  getEmailLinkByContract,
+  updateUserProfile,
+} from "@/lib/smart-account-births";
+
+export const dynamic = "force-dynamic";
+
+function readCookie(cookieHeader: string | null, name: string): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    if (part.slice(0, idx).trim() === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return null;
+}
+
+async function getAuthenticatedContract(request: Request): Promise<string | null> {
+  const secret = getSessionSecret();
+  if (!secret) return null;
+  const token = readCookie(request.headers.get("cookie"), "linkd_party");
+  const session = await verifySessionValue(token, secret);
+  if (!session || session.mode !== "smart-account") return null;
+  return session.sub;
+}
+
+export async function GET(request: Request) {
+  const contractId = await getAuthenticatedContract(request);
+  if (!contractId) {
+    return NextResponse.json({ ok: false, error: "Not authenticated." }, { status: 401 });
+  }
+  const rec = getEmailLinkByContract(contractId);
+  if (!rec) {
+    return NextResponse.json({
+      ok: true,
+      profile: {
+        contractId,
+        email: null,
+        displayName: null,
+        username: null,
+        bio: null,
+        avatarColor: null,
+      },
+    });
+  }
+  return NextResponse.json({
+    ok: true,
+    profile: {
+      contractId: rec.contractId,
+      email: rec.email,
+      displayName: rec.displayName || null,
+      username: rec.username || null,
+      bio: rec.bio || null,
+      avatarColor: rec.avatarColor || null,
+    },
+  });
+}
+
+export async function PATCH(request: Request) {
+  const originCheck = validateRelayOrigin(
+    request.headers.get("origin"),
+    request.url,
+    process.env.ALLOWED_RELAY_ORIGINS
+  );
+  if (!originCheck.ok) {
+    return NextResponse.json({ ok: false, error: originCheck.error }, { status: 403 });
+  }
+
+  const contractId = await getAuthenticatedContract(request);
+  if (!contractId) {
+    return NextResponse.json({ ok: false, error: "Not authenticated." }, { status: 401 });
+  }
+
+  let body: {
+    displayName?: string;
+    username?: string | null;
+    bio?: string;
+    avatarColor?: string;
+  };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return NextResponse.json({ ok: false, error: "Invalid JSON body." }, { status: 400 });
+  }
+
+  const result = updateUserProfile(contractId, {
+    displayName: body.displayName,
+    username: body.username,
+    bio: body.bio,
+    avatarColor: body.avatarColor,
+  });
+
+  if (!result.ok) {
+    const status =
+      result.code === "NOT_FOUND"
+        ? 404
+        : result.code === "USERNAME_TAKEN"
+          ? 409
+          : 400;
+    return NextResponse.json(
+      { ok: false, code: result.code, error: result.error },
+      { status }
+    );
+  }
+
+  const rec = result.record;
+  return NextResponse.json({
+    ok: true,
+    profile: {
+      contractId: rec.contractId,
+      email: rec.email,
+      displayName: rec.displayName || null,
+      username: rec.username || null,
+      bio: rec.bio || null,
+      avatarColor: rec.avatarColor || null,
+    },
+  });
+}

@@ -43,6 +43,7 @@ export default function LoginPage() {
   const router = useRouter();
 
   const [tab, setTab] = useState<"signin" | "create">("signin");
+  const [displayNameInput, setDisplayNameInput] = useState("");
   const [emailInput, setEmailInput] = useState("");
   const [busy, setBusy] = useState<"" | "create" | "signin" | "link" | "resume" | "preview">("");
   const [stage, setStage] = useState("");
@@ -51,6 +52,7 @@ export default function LoginPage() {
   const [savedAccounts, setSavedAccounts] = useState<SavedPasskeyAccount[]>([]);
 
   const isEmailValid = EMAIL_RE.test(emailInput.trim());
+  const isDisplayNameValid = displayNameInput.trim().length >= 2;
 
   useEffect(() => {
     if (session.ready && session.authenticated && !session.needsEmailLink) {
@@ -81,6 +83,10 @@ export default function LoginPage() {
   );
 
   async function handleCreate() {
+    if (!isDisplayNameValid) {
+      setError("Enter a display name (at least 2 characters).");
+      return;
+    }
     if (!isEmailValid) {
       setError("Enter a valid email address to link with your passkey.");
       return;
@@ -90,7 +96,10 @@ export default function LoginPage() {
     setEmailTakenOffer(false);
     setStage("Checking email...");
     try {
-      await session.createPasskeyAccount(emailInput, (next) => setStage(next));
+      await session.createPasskeyAccount(
+        { email: emailInput, displayName: displayNameInput },
+        (next) => setStage(next)
+      );
       router.push("/app");
       router.refresh();
     } catch (e) {
@@ -129,6 +138,10 @@ export default function LoginPage() {
   }
 
   async function handleLinkEmail() {
+    if (!isDisplayNameValid) {
+      setError("Please enter a display name (at least 2 characters).");
+      return;
+    }
     if (!isEmailValid) {
       setError("Please enter a valid email address.");
       return;
@@ -136,7 +149,7 @@ export default function LoginPage() {
     setBusy("link");
     setError("");
     try {
-      await session.linkEmail(emailInput);
+      await session.linkEmail(emailInput, displayNameInput);
       router.push("/app");
       router.refresh();
     } catch (e) {
@@ -186,19 +199,34 @@ export default function LoginPage() {
     );
   }
 
-  // Legacy passkey signed in without an email linked yet: require email first.
+  // Legacy passkey signed in without an email linked yet: require profile & email first.
   if (session.authenticated && session.needsEmailLink && session.walletAddress) {
     return (
       <SplitShell>
         <div style={{ textAlign: "center", marginBottom: 4 }}>
           <h1 style={{ marginBottom: 8 }} className="login-title">
-            Link your email.
+            Complete your profile.
           </h1>
           <p className="login-sub">
-            Attach an email address to your passkey account ({shortAddress(session.walletAddress)})
-            before entering Linkd.
+            Add your display name and email for your passkey account ({shortAddress(session.walletAddress)}).
           </p>
         </div>
+
+        <input
+          type="text"
+          autoComplete="name"
+          required
+          maxLength={60}
+          placeholder="Display name"
+          value={displayNameInput}
+          onChange={(e) => {
+            setDisplayNameInput(e.target.value);
+            if (error) setError("");
+          }}
+          className="login-input"
+          autoFocus
+          disabled={busy !== ""}
+        />
 
         <input
           type="email"
@@ -211,7 +239,6 @@ export default function LoginPage() {
             if (error) setError("");
           }}
           className="login-input"
-          autoFocus
           disabled={busy !== ""}
           onKeyDown={(e) => {
             if (e.key === "Enter" && busy === "") void handleLinkEmail();
@@ -227,10 +254,10 @@ export default function LoginPage() {
         <button
           type="button"
           onClick={() => void handleLinkEmail()}
-          disabled={busy !== "" || !isEmailValid}
+          disabled={busy !== "" || !isEmailValid || !isDisplayNameValid}
           className="login-btn"
         >
-          {busy === "link" ? "Linking email..." : "Link email & continue"}
+          {busy === "link" ? "Saving profile..." : "Save & continue"}
         </button>
 
         <button
@@ -389,6 +416,22 @@ export default function LoginPage() {
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <input
+            type="text"
+            autoComplete="name"
+            required
+            maxLength={60}
+            placeholder="Display name (your name or business)"
+            value={displayNameInput}
+            onChange={(e) => {
+              setDisplayNameInput(e.target.value);
+              if (error) setError("");
+            }}
+            className="login-input"
+            autoFocus
+            disabled={busy !== ""}
+          />
+
+          <input
             type="email"
             autoComplete="email"
             required
@@ -400,7 +443,6 @@ export default function LoginPage() {
               if (emailTakenOffer) setEmailTakenOffer(false);
             }}
             className="login-input"
-            autoFocus
             disabled={busy !== ""}
             onKeyDown={(e) => {
               if (e.key === "Enter" && busy === "") void handleCreate();
@@ -410,7 +452,7 @@ export default function LoginPage() {
           <button
             type="button"
             onClick={() => void handleCreate()}
-            disabled={busy !== "" || !session.webAuthnSupported || !isEmailValid}
+            disabled={busy !== "" || !session.webAuthnSupported || !isEmailValid || !isDisplayNameValid}
             className="login-btn"
           >
             {busy === "create"
@@ -418,7 +460,7 @@ export default function LoginPage() {
               : "Create account with passkey"}
           </button>
           <p className="xs muted" style={{ textAlign: "center", margin: 0 }}>
-            Email is required. No wallet extension, seed phrase, or gas needed.
+            Display name and email required. No extension, seed phrase, or gas needed.
           </p>
         </div>
       )}

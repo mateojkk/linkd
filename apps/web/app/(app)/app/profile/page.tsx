@@ -16,26 +16,85 @@ export default function ProfilePage() {
   });
 
   const [displayName, setDisplayName] = useState("");
+  const [username, setUsername] = useState("");
   const [bio, setBio] = useState("");
+  const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [error, setError] = useState("");
   const [addressCopied, setAddressCopied] = useState(false);
 
   useEffect(() => {
     if (!session.userKey) return;
     const stored = loadUserProfile(session.userKey);
     setDisplayName(stored.displayName);
+    setUsername(stored.username || "");
     setBio(stored.bio);
-  }, [session.userKey]);
 
-  function handleSaveProfile(e: React.FormEvent) {
+    if (session.mode === "smart-account" && session.walletAddress) {
+      fetch("/api/profile")
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = (await res.json().catch(() => ({}))) as {
+            ok?: boolean;
+            profile?: {
+              displayName?: string | null;
+              username?: string | null;
+              bio?: string | null;
+            };
+          };
+          if (!data.ok || !data.profile) return;
+          if (data.profile.displayName) setDisplayName(data.profile.displayName);
+          if (data.profile.username) setUsername(data.profile.username);
+          if (data.profile.bio) setBio(data.profile.bio);
+        })
+        .catch(() => undefined);
+    }
+  }, [session.userKey, session.mode, session.walletAddress]);
+
+  async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
     if (!session.userKey) return;
-    saveUserProfile(session.userKey, {
-      displayName: displayName.trim(),
-      bio: bio.trim(),
-    });
-    setSavedNotice(true);
-    setTimeout(() => setSavedNotice(false), 2200);
+    const cleanName = displayName.trim();
+    const cleanUsername = username.trim().replace(/^@+/, "").toLowerCase();
+    const cleanBio = bio.trim();
+
+    setSaving(true);
+    setError("");
+    setSavedNotice(false);
+    try {
+      if (session.mode === "smart-account" && session.walletAddress) {
+        const res = await fetch("/api/profile", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            displayName: cleanName,
+            username: cleanUsername || null,
+            bio: cleanBio,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+        };
+        if (!res.ok || !data.ok) {
+          setError(data.error || "Could not save profile.");
+          return;
+        }
+      }
+
+      saveUserProfile(session.userKey, {
+        displayName: cleanName,
+        username: cleanUsername,
+        bio: cleanBio,
+      });
+      setUsername(cleanUsername);
+      setSavedNotice(true);
+      setTimeout(() => setSavedNotice(false), 2200);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save profile.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   function handleRandomizeAvatar() {
@@ -65,6 +124,7 @@ export default function ProfilePage() {
   }
 
   const effectiveName = displayName.trim() || session.userLabel || "Linkd user";
+  const handleDisplay = username.trim().replace(/^@+/, "");
 
   return (
     <div className="app-wrap-narrow">
@@ -86,7 +146,8 @@ export default function ProfilePage() {
                 {effectiveName}
               </div>
               <div className="small muted" style={{ marginTop: 2 }}>
-                {session.userLabel || "Signed in"} ·{" "}
+                {handleDisplay ? `@${handleDisplay} · ` : ""}
+                {session.email || session.userLabel || "Signed in"} ·{" "}
                 {session.mode === "smart-account" ? "Passkey Smart Account" : "Preview mode"}
               </div>
             </div>
@@ -122,17 +183,30 @@ export default function ProfilePage() {
           </div>
 
           <form
-            onSubmit={handleSaveProfile}
+            onSubmit={(e) => void handleSaveProfile(e)}
             style={{ display: "flex", flexDirection: "column", gap: 16 }}
           >
             <div className="field">
               <label htmlFor="profile-name">Display name</label>
               <input
                 id="profile-name"
-                placeholder={session.userLabel || "Your name or business"}
+                maxLength={60}
+                placeholder="Your name or business"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
               />
+            </div>
+
+            <div className="field">
+              <label htmlFor="profile-username">Username (optional)</label>
+              <input
+                id="profile-username"
+                maxLength={25}
+                placeholder="@yourhandle"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+              />
+              <span className="xs muted">3 to 24 letters, numbers, or underscores.</span>
             </div>
 
             <div className="field">
@@ -140,6 +214,7 @@ export default function ProfilePage() {
               <textarea
                 id="profile-bio"
                 rows={3}
+                maxLength={240}
                 placeholder="Freelance designer, online store, or AI service..."
                 value={bio}
                 onChange={(e) => setBio(e.target.value)}
@@ -147,9 +222,15 @@ export default function ProfilePage() {
               />
             </div>
 
+            {error && (
+              <div className="banner error" role="alert">
+                <span>{error}</span>
+              </div>
+            )}
+
             <div className="row" style={{ justifyContent: "space-between" }}>
-              <button type="submit" className="small-btn">
-                Save profile
+              <button type="submit" className="small-btn" disabled={saving}>
+                {saving ? "Saving..." : "Save profile"}
               </button>
               {savedNotice && <span className="status-text paid">Profile saved</span>}
             </div>
@@ -161,14 +242,14 @@ export default function ProfilePage() {
           <div className="panel-head">
             <div>
               <h2 className="panel-title">Account</h2>
-              <p className="panel-sub">Your passkey identity and non-custodial settlement contract ID.</p>
+              <p className="panel-sub">Your linked email, passkey identity, and settlement contract ID.</p>
             </div>
           </div>
 
           <div className="receipt-box" style={{ margin: 0 }}>
             <div className="receipt-row">
-              <span className="receipt-k">Label</span>
-              <span className="receipt-v">{session.userLabel || "Not set"}</span>
+              <span className="receipt-k">Email</span>
+              <span className="receipt-v">{session.email || session.userLabel || "Not linked"}</span>
             </div>
             <div className="receipt-row">
               <span className="receipt-k">Settlement account</span>

@@ -395,12 +395,20 @@ export async function POST(request: Request) {
     { sub: contractId, mode: "smart-account", exp: nowSec + SESSION_TTL_SEC },
     secret
   );
-  const linkedEmail = getEmailLinkByContract(contractId)?.email || null;
+  const linked = getEmailLinkByContract(contractId);
   const res = NextResponse.json({
     ok: true,
     mode: "smart-account",
     contractId,
-    email: linkedEmail,
+    email: linked?.email || null,
+    profile: linked
+      ? {
+          displayName: linked.displayName || null,
+          username: linked.username || null,
+          bio: linked.bio || null,
+          avatarColor: linked.avatarColor || null,
+        }
+      : null,
   });
   res.cookies.set("linkd_party", cookieToken, {
     httpOnly: true,

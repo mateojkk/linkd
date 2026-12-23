@@ -1,5 +1,6 @@
 export interface UserProfile {
   displayName: string;
+  username?: string;
   bio: string;
 }
 
@@ -22,14 +23,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
 export function loadUserProfile(userKey: string): UserProfile {
   try {
     const raw = window.localStorage.getItem(`${PROFILE_PREFIX}${userKey}`);
-    if (!raw) return { displayName: "", bio: "" };
+    if (!raw) return { displayName: "", username: "", bio: "" };
     const parsed = JSON.parse(raw) as Partial<UserProfile>;
     return {
       displayName: typeof parsed.displayName === "string" ? parsed.displayName : "",
+      username: typeof parsed.username === "string" ? parsed.username : "",
       bio: typeof parsed.bio === "string" ? parsed.bio : "",
     };
   } catch {
-    return { displayName: "", bio: "" };
+    return { displayName: "", username: "", bio: "" };
   }
 }
 

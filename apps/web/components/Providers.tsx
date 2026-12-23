@@ -25,13 +25,24 @@ import {
   saveUserAvatar,
   type UserAvatarData,
 } from "@/lib/avatar";
-import { loadUserProfile, PROFILE_CHANGED_EVENT } from "@/lib/preferences";
+import {
+  loadUserProfile,
+  saveUserProfile,
+  PROFILE_CHANGED_EVENT,
+} from "@/lib/preferences";
 import { applyTheme, loadTheme, THEME_CHANGED_EVENT } from "@/lib/theme";
 import {
   getSmartAccountKit,
   isWebAuthnAvailable,
   resumePendingCredential,
 } from "@/lib/smart-account";
+
+export interface ServerProfile {
+  displayName?: string | null;
+  username?: string | null;
+  bio?: string | null;
+  avatarColor?: string | null;
+}
 
 export interface LinkdSession {
   mode: "smart-account" | "preview";
@@ -40,6 +51,7 @@ export interface LinkdSession {
   userKey: string | null;
   userLabel: string | null;
   email: string | null;
+  username: string | null;
   needsEmailLink: boolean;
   displayName: string | null;
   /** Randomly assigned Winkfold Alan Turing doodle avatar created on signup. */
@@ -52,7 +64,7 @@ export interface LinkdSession {
   /** Whether the browser supports WebAuthn passkeys. */
   webAuthnSupported: boolean;
   createPasskeyAccount: (
-    email: string,
+    params: string | { email: string; displayName?: string },
     onProgress?: (stage: string) => void
   ) => Promise<{ contractId: string; email: string }>;
   signInWithPasskey: (options?: {
@@ -64,7 +76,7 @@ export interface LinkdSession {
     credentialId: string,
     onProgress?: (stage: string) => void
   ) => Promise<{ contractId: string; email: string | null }>;
-  linkEmail: (email: string) => Promise<{ email: string }>;
+  linkEmail: (email: string, displayName?: string) => Promise<{ email: string }>;
   enterPreview: (label?: string) => Promise<void>;
   logout: () => Promise<void>;
 }
@@ -76,6 +88,7 @@ const LinkdSessionContext = createContext<LinkdSession>({
   userKey: null,
   userLabel: null,
   email: null,
+  username: null,
   needsEmailLink: false,
   displayName: null,
   avatar: null,
@@ -186,6 +199,7 @@ function SessionProvider({ children }: { children: ReactNode }) {
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
   const [credentialId, setCredentialId] = useState<string | null>(null);
   const [email, setEmail] = useState<string | null>(null);
+  const [username, setUsername] = useState<string | null>(null);
   const [userLabel, setUserLabel] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState<string | null>(null);
   const [avatar, setAvatar] = useState<UserAvatarData | null>(null);
@@ -211,12 +225,38 @@ function SessionProvider({ children }: { children: ReactNode }) {
     if (!key) {
       setAvatar(null);
       setDisplayName(null);
+      setUsername(null);
       return;
     }
     setAvatar(getOrCreateUserAvatar(key, label));
     const profile = loadUserProfile(key);
     setDisplayName(profile.displayName.trim() || label);
+    setUsername(profile.username?.trim() || null);
   }, []);
+
+  const hydrateServerProfile = useCallback(
+    (contractId: string, fallbackLabel: string, profile?: ServerProfile | null) => {
+      if (!profile) return;
+      const current = loadUserProfile(contractId);
+      const nextDisplayName = profile.displayName?.trim() || current.displayName;
+      const nextUsername = profile.username?.trim() || current.username || "";
+      const nextBio = profile.bio?.trim() || current.bio;
+      saveUserProfile(contractId, {
+        displayName: nextDisplayName,
+        username: nextUsername,
+        bio: nextBio,
+      });
+      if (profile.avatarColor) {
+        saveUserAvatar(contractId, {
+          name: "Alan Turing",
+          variant: "doodles",
+          color: profile.avatarColor,
+        });
+      }
+      syncLocal(contractId, nextDisplayName || fallbackLabel);
+    },
+    [syncLocal]
+  );
 
   // Restore existing Passkey Smart Account session (no prompt) or preview session.
   useEffect(() => {
@@ -252,13 +292,17 @@ function SessionProvider({ children }: { children: ReactNode }) {
             })
               .then(async (res) => {
                 if (!res.ok || !active) return;
-                const data = (await res.json().catch(() => ({}))) as { email?: string | null };
+                const data = (await res.json().catch(() => ({}))) as {
+                  email?: string | null;
+                  profile?: ServerProfile | null;
+                };
                 if (typeof data.email === "string" && data.email) {
                   saveEmail(contractId, data.email);
                   saveLabel(contractId, data.email);
                   setEmail(data.email);
                   setUserLabel(data.email);
-                  syncLocal(contractId, data.email);
+                  hydrateServerProfile(contractId, data.email, data.profile);
+                  syncLocal(contractId, data.profile?.displayName || data.email);
                 } else {
                   const serverEmail = await fetchLinkedEmailByContract(contractId);
                   if (active && serverEmail) {
@@ -297,7 +341,7 @@ function SessionProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [syncLocal]);
+  }, [syncLocal, hydrateServerProfile]);
 
   useEffect(() => {
     if (!userKey) return;
@@ -319,12 +363,21 @@ function SessionProvider({ children }: { children: ReactNode }) {
         color,
       });
       setAvatar(updated);
+      if (mode === "smart-account" && walletAddress) {
+        fetch("/api/profile", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ avatarColor: color }),
+        }).catch(() => undefined);
+      }
     },
-    [userKey]
+    [userKey, mode, walletAddress]
   );
 
   const establishServerSession = useCallback(
-    async (contractId: string): Promise<{ email: string | null }> => {
+    async (
+      contractId: string
+    ): Promise<{ email: string | null; profile: ServerProfile | null }> => {
       let res = await fetch("/api/auth/session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -339,8 +392,14 @@ function SessionProvider({ children }: { children: ReactNode }) {
         });
       }
       if (res.ok) {
-        const okData = (await res.json().catch(() => ({}))) as { email?: string | null };
-        return { email: typeof okData.email === "string" ? okData.email : null };
+        const okData = (await res.json().catch(() => ({}))) as {
+          email?: string | null;
+          profile?: ServerProfile | null;
+        };
+        return {
+          email: typeof okData.email === "string" ? okData.email : null,
+          profile: okData.profile || null,
+        };
       }
 
       const data = (await res.json().catch(() => ({}))) as {
@@ -405,18 +464,28 @@ function SessionProvider({ children }: { children: ReactNode }) {
         }
         const verifyData = (await verifyRes.json().catch(() => ({}))) as {
           email?: string | null;
+          profile?: ServerProfile | null;
         };
-        return { email: typeof verifyData.email === "string" ? verifyData.email : null };
+        return {
+          email: typeof verifyData.email === "string" ? verifyData.email : null,
+          profile: verifyData.profile || null,
+        };
       }
 
       console.warn("[linkd] server session cookie pending:", data.error || res.status);
-      return { email: null };
+      return { email: null, profile: null };
     },
     []
   );
 
   const postEmailLink = useCallback(
-    async (params: { email: string; contractId: string; credentialId: string }) => {
+    async (params: {
+      email: string;
+      contractId: string;
+      credentialId: string;
+      displayName?: string;
+      avatarColor?: string;
+    }) => {
       const res = await fetch("/api/auth/email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -441,15 +510,24 @@ function SessionProvider({ children }: { children: ReactNode }) {
   );
 
   const createPasskeyAccount = useCallback(
-    async (rawEmail: string, onProgress?: (stage: string) => void) => {
+    async (
+      params: string | { email: string; displayName?: string },
+      onProgress?: (stage: string) => void
+    ) => {
       if (!isWebAuthnAvailable()) {
         throw new Error(
           "Passkeys are not supported in this browser. Try Chrome, Safari, or Edge, or continue in preview mode."
         );
       }
+      const rawEmail = typeof params === "string" ? params : params.email;
+      const rawDisplayName = typeof params === "string" ? "" : params.displayName || "";
       const cleanEmail = normalizeClientEmail(rawEmail || "");
       if (!cleanEmail) {
         throw new Error("Enter a valid email address to link with your passkey.");
+      }
+      const cleanDisplayName = rawDisplayName.trim().slice(0, 60);
+      if (typeof params !== "string" && cleanDisplayName.length < 2) {
+        throw new Error("Enter a display name (at least 2 characters).");
       }
 
       // Check availability BEFORE creating a passkey so we never orphan a duplicate.
@@ -470,10 +548,13 @@ function SessionProvider({ children }: { children: ReactNode }) {
       }
 
       const kit = getSmartAccountKit();
+      const passkeyLabel = cleanDisplayName
+        ? `${cleanDisplayName} (${cleanEmail})`
+        : cleanEmail;
       onProgress?.("Confirm passkey on your device...");
-      const created = await kit.createWallet("Linkd", cleanEmail, {
+      const created = await kit.createWallet("Linkd", passkeyLabel, {
         autoSubmit: true,
-        nickname: cleanEmail,
+        nickname: cleanDisplayName || cleanEmail,
         authenticatorSelection: {
           residentKey: "required",
         },
@@ -487,29 +568,43 @@ function SessionProvider({ children }: { children: ReactNode }) {
       }
 
       const contractId = created.contractId;
-      saveLabel(contractId, cleanEmail);
+      saveLabel(contractId, cleanDisplayName || cleanEmail);
       try {
         window.localStorage.removeItem(DEMO_USER_KEY);
       } catch {
         // ignore
       }
 
-      onProgress?.("Linking email to your passkey...");
+      const generatedAvatar = getOrCreateUserAvatar(
+        contractId,
+        cleanDisplayName || cleanEmail
+      );
+
+      onProgress?.("Linking email and profile...");
       await establishServerSession(contractId);
       const linkedEmail = await postEmailLink({
         email: cleanEmail,
         contractId,
         credentialId: created.credentialId,
+        displayName: cleanDisplayName || undefined,
+        avatarColor: generatedAvatar.color,
       });
       saveEmail(contractId, linkedEmail);
-      saveLabel(contractId, linkedEmail);
+      saveLabel(contractId, cleanDisplayName || linkedEmail);
+      if (cleanDisplayName) {
+        saveUserProfile(contractId, {
+          displayName: cleanDisplayName,
+          username: "",
+          bio: "",
+        });
+      }
 
       setMode("smart-account");
       setWalletAddress(contractId);
       setCredentialId(created.credentialId || null);
       setEmail(linkedEmail);
       setUserLabel(linkedEmail);
-      syncLocal(contractId, linkedEmail);
+      syncLocal(contractId, cleanDisplayName || linkedEmail);
       return { contractId, email: linkedEmail };
     },
     [establishServerSession, postEmailLink, syncLocal]
@@ -600,15 +695,16 @@ function SessionProvider({ children }: { children: ReactNode }) {
         saveLabel(contractId, resolvedEmail);
       }
 
+      hydrateServerProfile(contractId, label, sessionInfo.profile);
       setMode("smart-account");
       setWalletAddress(contractId);
       setCredentialId(connected.credentialId || null);
       setEmail(resolvedEmail);
       setUserLabel(label);
-      syncLocal(contractId, label);
+      syncLocal(contractId, sessionInfo.profile?.displayName || label);
       return { contractId, email: resolvedEmail };
     },
-    [establishServerSession, syncLocal]
+    [establishServerSession, hydrateServerProfile, syncLocal]
   );
 
   const resumePendingAccount = useCallback(
@@ -650,7 +746,7 @@ function SessionProvider({ children }: { children: ReactNode }) {
   );
 
   const linkEmail = useCallback(
-    async (rawEmail: string) => {
+    async (rawEmail: string, rawDisplayName?: string) => {
       if (!walletAddress || !credentialId) {
         throw new Error("Sign in with your passkey first before linking an email.");
       }
@@ -658,16 +754,30 @@ function SessionProvider({ children }: { children: ReactNode }) {
       if (!cleanEmail) {
         throw new Error("Please enter a valid email address.");
       }
+      const cleanDisplayName = (rawDisplayName || "").trim().slice(0, 60);
+      const currentAvatar = getOrCreateUserAvatar(
+        walletAddress,
+        cleanDisplayName || cleanEmail
+      );
       const linked = await postEmailLink({
         email: cleanEmail,
         contractId: walletAddress,
         credentialId,
+        displayName: cleanDisplayName || undefined,
+        avatarColor: currentAvatar.color,
       });
       saveEmail(walletAddress, linked);
-      saveLabel(walletAddress, linked);
+      saveLabel(walletAddress, cleanDisplayName || linked);
+      if (cleanDisplayName) {
+        const cur = loadUserProfile(walletAddress);
+        saveUserProfile(walletAddress, {
+          ...cur,
+          displayName: cleanDisplayName,
+        });
+      }
       setEmail(linked);
       setUserLabel(linked);
-      syncLocal(walletAddress, linked);
+      syncLocal(walletAddress, cleanDisplayName || linked);
       return { email: linked };
     },
     [walletAddress, credentialId, postEmailLink, syncLocal]
@@ -725,6 +835,7 @@ function SessionProvider({ children }: { children: ReactNode }) {
     userKey,
     userLabel,
     email,
+    username,
     needsEmailLink,
     displayName,
     avatar,

@@ -84,6 +84,8 @@ export function GET(request: Request) {
       email: found.email,
       contractId: found.contractId,
       credentialId: found.credentialId,
+      displayName: found.displayName || null,
+      username: found.username || null,
     });
   }
 
@@ -105,6 +107,8 @@ export function GET(request: Request) {
       email: found.email,
       contractId: found.contractId,
       credentialId: found.credentialId,
+      displayName: found.displayName || null,
+      username: found.username || null,
     });
   }
 
@@ -137,7 +141,14 @@ export async function POST(request: Request) {
     );
   }
 
-  let body: { email?: string; contractId?: string; credentialId?: string };
+  let body: {
+    email?: string;
+    contractId?: string;
+    credentialId?: string;
+    displayName?: string;
+    username?: string;
+    avatarColor?: string;
+  };
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -201,11 +212,20 @@ export async function POST(request: Request) {
     );
   }
 
-  const result = linkEmailToPasskey({ email, contractId, credentialId });
+  const result = linkEmailToPasskey({
+    email,
+    contractId,
+    credentialId,
+    displayName: typeof body.displayName === "string" ? body.displayName : undefined,
+    username: typeof body.username === "string" ? body.username : undefined,
+    avatarColor: typeof body.avatarColor === "string" ? body.avatarColor : undefined,
+  });
   if (!result.ok) {
+    const status =
+      result.code === "INVALID_EMAIL" || result.code === "INVALID_USERNAME" ? 400 : 409;
     return NextResponse.json(
       { ok: false, code: result.code, error: result.error },
-      { status: result.code === "INVALID_EMAIL" ? 400 : 409 }
+      { status }
     );
   }
 

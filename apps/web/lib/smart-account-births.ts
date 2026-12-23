@@ -25,7 +25,12 @@ export interface EmailLinkRecord {
   contractId: string;
   credentialId: string;
   credentialIdHex: string;
+  displayName?: string;
+  username?: string;
+  bio?: string;
+  avatarColor?: string;
   linkedAt: number;
+  updatedAt?: number;
 }
 
 type BirthGlobal = typeof globalThis & {
@@ -37,12 +42,20 @@ type BirthGlobal = typeof globalThis & {
 
 const P256_PUBKEY_LEN = 65;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const USERNAME_RE = /^[a-z0-9_]{3,24}$/;
 
 export function normalizeEmail(raw: string): string | null {
   if (typeof raw !== "string") return null;
   const clean = raw.trim().toLowerCase();
   if (clean.length < 5 || clean.length > 120) return null;
   if (!EMAIL_RE.test(clean)) return null;
+  return clean;
+}
+
+export function normalizeUsername(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  const clean = raw.trim().replace(/^@+/, "").toLowerCase();
+  if (!USERNAME_RE.test(clean)) return null;
   return clean;
 }
 
@@ -203,11 +216,19 @@ export function linkEmailToPasskey(params: {
   email: string;
   contractId: string;
   credentialId: string;
+  displayName?: string;
+  username?: string;
+  avatarColor?: string;
 }):
   | { ok: true; record: EmailLinkRecord }
   | {
       ok: false;
-      code: "INVALID_EMAIL" | "EMAIL_TAKEN" | "CONTRACT_ALREADY_LINKED";
+      code:
+        | "INVALID_EMAIL"
+        | "EMAIL_TAKEN"
+        | "CONTRACT_ALREADY_LINKED"
+        | "INVALID_USERNAME"
+        | "USERNAME_TAKEN";
       error: string;
     } {
   const email = normalizeEmail(params.email);
@@ -244,12 +265,50 @@ export function linkEmailToPasskey(params: {
     };
   }
 
+  let resolvedUsername = existingContract?.username || existingEmail?.username;
+  if (typeof params.username === "string" && params.username.trim().length > 0) {
+    const cleanUsername = normalizeUsername(params.username);
+    if (!cleanUsername) {
+      return {
+        ok: false,
+        code: "INVALID_USERNAME",
+        error: "Username must be 3 to 24 letters, numbers, or underscores.",
+      };
+    }
+    for (const rec of byContract.values()) {
+      if (rec.username === cleanUsername && rec.contractId !== contractId) {
+        return {
+          ok: false,
+          code: "USERNAME_TAKEN",
+          error: `@${cleanUsername} is already taken.`,
+        };
+      }
+    }
+    resolvedUsername = cleanUsername;
+  }
+
+  const cleanDisplayName =
+    typeof params.displayName === "string" && params.displayName.trim().length > 0
+      ? params.displayName.trim().slice(0, 60)
+      : existingContract?.displayName || existingEmail?.displayName;
+
+  const cleanAvatarColor =
+    typeof params.avatarColor === "string" && params.avatarColor.trim().length > 0
+      ? params.avatarColor.trim().slice(0, 24)
+      : existingContract?.avatarColor || existingEmail?.avatarColor;
+
+  const now = Date.now();
   const record: EmailLinkRecord = {
     email,
     contractId,
     credentialId: credentialId || existingEmail?.credentialId || hexToCredentialId(credentialIdHex),
     credentialIdHex,
-    linkedAt: existingEmail?.linkedAt || Date.now(),
+    displayName: cleanDisplayName,
+    username: resolvedUsername,
+    bio: existingContract?.bio || existingEmail?.bio,
+    avatarColor: cleanAvatarColor,
+    linkedAt: existingEmail?.linkedAt || now,
+    updatedAt: now,
   };
 
   byEmail.set(email, record);
@@ -263,6 +322,113 @@ export function linkEmailToPasskey(params: {
 
   persistStore();
   return { ok: true, record };
+}
+
+export function updateUserProfile(
+  contractId: string,
+  patch: {
+    displayName?: string;
+    username?: string | null;
+    bio?: string;
+    avatarColor?: string;
+  }
+):
+  | { ok: true; record: EmailLinkRecord }
+  | {
+      ok: false;
+      code: "NOT_FOUND" | "INVALID_USERNAME" | "USERNAME_TAKEN" | "INVALID_INPUT";
+      error: string;
+    } {
+  const g = ensureLoaded();
+  const byEmail = g.__linkdEmailLinksByEmail!;
+  const byContract = g.__linkdEmailLinksByContract!;
+  const existing = byContract.get(contractId.trim());
+  if (!existing) {
+    return {
+      ok: false,
+      code: "NOT_FOUND",
+      error: "Account profile not found. Link your email first.",
+    };
+  }
+
+  let nextDisplayName = existing.displayName;
+  if (patch.displayName !== undefined) {
+    const trimmed = String(patch.displayName).trim();
+    if (trimmed.length > 60) {
+      return {
+        ok: false,
+        code: "INVALID_INPUT",
+        error: "Display name must be 60 characters or fewer.",
+      };
+    }
+    nextDisplayName = trimmed || undefined;
+  }
+
+  let nextBio = existing.bio;
+  if (patch.bio !== undefined) {
+    const trimmed = String(patch.bio).trim();
+    if (trimmed.length > 240) {
+      return {
+        ok: false,
+        code: "INVALID_INPUT",
+        error: "Bio must be 240 characters or fewer.",
+      };
+    }
+    nextBio = trimmed || undefined;
+  }
+
+  let nextUsername = existing.username;
+  if (patch.username !== undefined) {
+    if (patch.username === null || patch.username.trim() === "") {
+      nextUsername = undefined;
+    } else {
+      const clean = normalizeUsername(patch.username);
+      if (!clean) {
+        return {
+          ok: false,
+          code: "INVALID_USERNAME",
+          error: "Username must be 3 to 24 letters, numbers, or underscores.",
+        };
+      }
+      for (const rec of byContract.values()) {
+        if (rec.username === clean && rec.contractId !== existing.contractId) {
+          return {
+            ok: false,
+            code: "USERNAME_TAKEN",
+            error: `@${clean} is already taken.`,
+          };
+        }
+      }
+      nextUsername = clean;
+    }
+  }
+
+  let nextAvatarColor = existing.avatarColor;
+  if (patch.avatarColor !== undefined) {
+    const trimmed = String(patch.avatarColor).trim();
+    if (trimmed.length > 24) {
+      return {
+        ok: false,
+        code: "INVALID_INPUT",
+        error: "Invalid avatar color.",
+      };
+    }
+    nextAvatarColor = trimmed || undefined;
+  }
+
+  const updated: EmailLinkRecord = {
+    ...existing,
+    displayName: nextDisplayName,
+    username: nextUsername,
+    bio: nextBio,
+    avatarColor: nextAvatarColor,
+    updatedAt: Date.now(),
+  };
+
+  byEmail.set(updated.email, updated);
+  byContract.set(updated.contractId, updated);
+  persistStore();
+  return { ok: true, record: updated };
 }
 
 /**

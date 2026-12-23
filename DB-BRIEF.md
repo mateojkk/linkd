@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS user_accounts (
   credential_id TEXT NOT NULL,
   credential_id_hex TEXT NOT NULL,
   display_name TEXT,
+  username TEXT UNIQUE,
   bio TEXT,
   avatar_color TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -76,20 +77,19 @@ CREATE TABLE IF NOT EXISTS payment_links (
 
 1. Update `apps/web/lib/smart-account-births.ts`:
    - Keep `normalizeEmail`, `credentialIdToHex`, `hexToCredentialId`, `extractBirthFromCreateHostFunction`, `readCurrentWasmHash`, and `recoverBirthFromStellar`.
-   - Update `getSmartAccountBirth`, `recordSmartAccountBirth`, `getEmailLinkByEmail`, `getEmailLinkByContract`, and `linkEmailToPasskey` to read/write Postgres (`smart_account_births` and `user_accounts`) when `isPostgresConfigured()` is true, and keep the existing `.linkd-smart-accounts.json` fallback when `DATABASE_URL` is unset.
-   - Preserve exact conflict semantics in `linkEmailToPasskey`:
+   - Update `getSmartAccountBirth`, `recordSmartAccountBirth`, `getEmailLinkByEmail`, `getEmailLinkByContract`, `linkEmailToPasskey`, and `updateUserProfile` to read/write Postgres (`smart_account_births` and `user_accounts`) when `isPostgresConfigured()` is true, and keep the existing `.linkd-smart-accounts.json` fallback when `DATABASE_URL` is unset.
+   - Preserve exact conflict semantics in `linkEmailToPasskey` and `updateUserProfile`:
      - Idempotent when `(email, contract_id)` matches.
      - Return `EMAIL_TAKEN` if `email` is already bound to a different `contract_id`.
      - Return `CONTRACT_ALREADY_LINKED` if `contract_id` is already bound to a different `email`.
-   - Make those 5 store functions `async` cleanly and update callers to `await` them in:
+     - Return `USERNAME_TAKEN` if `username` is already used by a different `contract_id`.
+   - Make those 6 store functions `async` cleanly and update callers to `await` them in:
      - `apps/web/app/api/auth/email/route.ts`
      - `apps/web/app/api/auth/session/route.ts`
+     - `apps/web/app/api/profile/route.ts`
      - `apps/web/app/api/smart-account/relay/route.ts` (the `recordSmartAccountBirth` call only)
      - `apps/web/app/api/smart-account/indexer/[...path]/route.ts` (if calling store directly)
-2. Create `apps/web/app/api/profile/route.ts`:
-   - `GET /api/profile`: verify HMAC-signed `linkd_party` cookie (via `getSessionSecret` + `verifySessionValue`), return `{ email, contractId, displayName, bio, avatarColor }` from `user_accounts` (or sensible fallback when Postgres is unset).
-   - `PATCH /api/profile`: verify `linkd_party` cookie matches the authenticated `contract_id`, validate lengths (`displayName <= 60`, `bio <= 240`, `avatarColor` hex/name), update `user_accounts` and `updated_at = NOW()`.
-   - Optionally wire `/app/profile` to load and save via `/api/profile` so profile settings follow users across devices.
+2. `apps/web/app/api/profile/route.ts` is already wired (`GET` / `PATCH`, HMAC-verified `linkd_party` cookie, `displayName`, unique `@username`, `bio`, `avatarColor`) and `/app/profile` already calls it. Just switch its `getEmailLinkByContract` and `updateUserProfile` calls to `await` the async Postgres-backed versions.
 
 ### Task 3: Back Payment Links Metadata with Postgres (`apps/web` + `apps/api-x402`)
 
