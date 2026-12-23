@@ -21,7 +21,7 @@ function CheckIcon() {
 
 export default function LandingPage() {
   return (
-    <main style={{ background: "#fff" }}>
+    <main style={{ background: "var(--bg)" }}>
       {/* ═══ HERO, full bleed (Bun anatomy) ═══ */}
       <section className="hero-full">
         <Image src="/hero-bg.jpg" alt="" fill priority className="hero-img" />

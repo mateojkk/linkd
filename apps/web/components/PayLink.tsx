@@ -46,15 +46,20 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
   const [paidTx, setPaidTx] = useState("");
   const [copiedField, setCopiedField] = useState("");
   const [payerBalanceStroops, setPayerBalanceStroops] = useState<bigint | null>(null);
+  const [customAmount, setCustomAmount] = useState("");
+  const [customAmountTouched, setCustomAmountTouched] = useState(false);
 
   const walletAddress = session.walletAddress;
 
-  async function refresh(params: LinkParams) {
+  async function refresh(params: LinkParams, resetCustomAmount = false) {
     setLoading(true);
     setError("");
     try {
       const d = (await deriveLinkStatusFromChain(params)) as Status;
       setStatus(d);
+      if (resetCustomAmount || !customAmountTouched) {
+        setCustomAmount(formatTokenAmount(d.remainingStroops));
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -144,14 +149,36 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
     }
   }
 
+  function validatedCustomAmount(): string | null {
+    if (!status) return null;
+    try {
+      const stroops = parseTokenAmount(customAmount.trim());
+      if (stroops <= 0n) {
+        setError("Enter an amount above zero.");
+        return null;
+      }
+      if (stroops > status.remainingStroops) {
+        setError(
+          `Amount is more than the remaining ${formatTokenAmount(status.remainingStroops)} ${link?.assetCode || ""}.`
+        );
+        return null;
+      }
+      return formatTokenAmount(stroops);
+    } catch {
+      setError("Enter an amount with at most 7 decimal places.");
+      return null;
+    }
+  }
+
   async function payWithPasskeyAccount() {
     if (!link || !status || !walletAddress) return;
+    const amountToPay = validatedCustomAmount();
+    if (!amountToPay) return;
     setPaying(true);
     setError("");
     setPaidTx("");
     try {
       const tokenContract = resolveLinkTokenContract(link);
-      const amountToPay = formatTokenAmount(status.remainingStroops);
       const result = await payLinkWithSmartAccount({
         recipient: link.recipient,
         amount: amountToPay,
@@ -159,7 +186,8 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
         paymentId: link.paymentId,
       });
       setPaidTx(result.hash);
-      await refresh(link);
+      setCustomAmountTouched(false);
+      await refresh(link, true);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -169,6 +197,8 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
 
   async function payWithSecret() {
     if (!link || !status) return;
+    const amountToPay = validatedCustomAmount();
+    if (!amountToPay) return;
     setPaying(true);
     setError("");
     setPaidTx("");
@@ -176,11 +206,12 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
       const result = await payWithDemoSecret({
         secret: secret.trim(),
         link,
-        amount: formatTokenAmount(status.remainingStroops),
+        amount: amountToPay,
       });
       setPaidTx(result.hash as string);
       setSecret("");
-      await refresh(link);
+      setCustomAmountTouched(false);
+      await refresh(link, true);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -398,6 +429,27 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
       {/* Primary Web2 Passkey Smart Account checkout area */}
       {isPayableNow && (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="field">
+            <label htmlFor="custom-amount">Pay custom amount</label>
+            <div className="amount-input-wrap">
+              <input
+                id="custom-amount"
+                className="amount-input"
+                inputMode="decimal"
+                placeholder="0.00"
+                value={customAmount}
+                onChange={(e) => {
+                  setCustomAmount(e.target.value);
+                  setCustomAmountTouched(true);
+                }}
+              />
+              <span className="amount-suffix">{link.assetCode}</span>
+            </div>
+            <span className="xs muted">
+              Remaining {formatTokenAmount(status!.remainingStroops)} {link.assetCode}. Partial
+              payments add up on-chain.
+            </span>
+          </div>
           {session.authenticated && session.mode === "smart-account" && walletAddress ? (
             <>
               <div
@@ -454,7 +506,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
               >
                 {paying
                   ? "Confirming with passkey..."
-                  : `Pay $${formatTokenAmount(status!.remainingStroops)} ${link.assetCode} with passkey`}
+                  : `Pay $${customAmount.trim() || formatTokenAmount(status!.remainingStroops)} ${link.assetCode} with passkey`}
               </button>
             </>
           ) : (
@@ -467,7 +519,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
               >
                 {signingIn
                   ? "Waiting for passkey..."
-                  : `Sign in with passkey to pay $${formatTokenAmount(status!.remainingStroops)}`}
+                  : `Sign in with passkey to pay $${customAmount.trim() || formatTokenAmount(status!.remainingStroops)}`}
               </button>
               <p className="xs muted" style={{ textAlign: "center", margin: 0 }}>
                 New to Linkd?{" "}
@@ -508,7 +560,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
               >
                 {paying
                   ? "Submitting..."
-                  : `Pay $${formatTokenAmount(status!.remainingStroops)} ${link.assetCode}`}
+                  : `Pay $${customAmount.trim() || formatTokenAmount(status!.remainingStroops)} ${link.assetCode}`}
               </button>
             </div>
           </details>
