@@ -47,7 +47,11 @@ export default function AddTestFunds({
       );
       setTxHash(data.txHash || "");
       setExplorerUrl(data.explorerUrl || (data.txHash ? explorerTxUrl(data.txHash) : ""));
-      await onSuccess?.();
+      const refresh = () => {
+        void Promise.resolve(onSuccess?.()).catch(() => {});
+      };
+      refresh();
+      [2000, 5000, 10000].forEach((ms) => window.setTimeout(refresh, ms));
     } catch (e) {
       setState("error");
       setMessage(e instanceof Error ? e.message : "Could not send test funds. Try again.");
