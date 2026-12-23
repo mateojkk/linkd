@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import AgentAllowancePanel from "@/components/AgentAllowancePanel";
 import { useWalletAccount } from "@/lib/use-wallet";
 import {
   getConfiguredAgentApiUrl,
@@ -333,6 +334,8 @@ curl -X POST ${cleanApi}/links \\
               </div>
             </div>
           </section>
+
+          <AgentAllowancePanel walletAddress={walletAddress} apiUrl={cleanApi} />
         </div>
       </div>
     </div>
