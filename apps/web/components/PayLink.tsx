@@ -1201,10 +1201,31 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
             <summary>Pay with an AI agent (HTTP 402)</summary>
             <div className="checkout-fold-body">
               <p className="xs muted" style={{ margin: 0, lineHeight: 1.55 }}>
-                Same link, two rails. Send{" "}
-                <span className="mono">/pay/{link.paymentId}</span>{" "}
-                to any x402 agent client (returns HTTP 402 automatically when requested without{" "}
-                <span className="mono">Accept: text/html</span>), or pay directly to{" "}
+                Give this exact link to any AI agent with a Stellar USDC wallet (Crossmint, Privy,
+                Soneso MCP, or any x402 client). When your agent opens the URL programmatically,
+                Linkd returns the price and settles automatically.
+              </p>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="secondary xs-btn"
+                  onClick={() =>
+                    void copyText("agent-url", `${window.location.origin}/pay/${link.paymentId}`)
+                  }
+                >
+                  {copiedField === "agent-url" ? "Copied" : "Copy link for agent"}
+                </button>
+                <a
+                  href="/pay-with-agent"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn secondary xs-btn"
+                >
+                  Set up your agent (guide)
+                </a>
+              </div>
+              <p className="xs muted" style={{ margin: 0, lineHeight: 1.55 }}>
+                Manual fallback: pay{" "}
                 <span className="mono">{truncateAddress(link.recipient)}</span> with memo{" "}
                 <span className="mono">{link.paymentId}</span>.
               </p>

@@ -1,14 +1,15 @@
 import Link from "next/link";
 import Image from "next/image";
 
-const AGENT_SNIPPET = `# Agent discovers a paid Linkd endpoint
-curl -i <API>/links/<id>/agent-resource
+const AGENT_SNIPPET = `# Agent fetches the exact same Linkd URL a human opens
+curl -i -H "Accept: application/json" \\
+  https://trylinkd.vercel.app/pay/ld_your_payment_id
 # HTTP 402 Payment Required
 # { "accepts": [{ "scheme": "exact", "network": "stellar:testnet",
-#                "asset": "USDC", "amount": "10000", "payTo": "G…" }] }
+#                "asset": "USDC", "amount": "500000", "payTo": "G..." }] }
 
-# Agent (with its own Stellar wallet) pays → USDC settles
-# → resource served → Linkd user verifies on-chain anytime`;
+# Agent (Crossmint, Privy, Soneso MCP, or @x402/stellar) signs and retries
+# -> USDC settles on Stellar -> Linkd verifies on-chain anytime`;
 
 function CheckIcon() {
   return (
@@ -35,7 +36,7 @@ export default function LandingPage() {
             </Link>
             <nav className="hero-center-nav" aria-label="Primary">
               <a href="#how">How it works</a>
-              <a href="#agents">Agents</a>
+              <Link href="/pay-with-agent">Pay with agent</Link>
               <a href="#faq">FAQ</a>
             </nav>
             <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
@@ -63,9 +64,9 @@ export default function LandingPage() {
           <div className="wrap" style={{ padding: 0, width: "100%" }}>
             <h1 className="hero-title">Payment links for people and AI agents.</h1>
             <p className="hero-sub">
-              Make a Linkd once. Share it with a customer, or give the endpoint
-              to an agent. Any agent with a wallet can pay any Linkd user, in USDC
-              on Stellar.
+              Make a Linkd once. Share that exact same link with a person or an
+              AI agent. Any agent with a Stellar USDC wallet can pay any Linkd
+              user automatically.
             </p>
             <Link href="/login" className="btn btn-pill-white">
               Try the agent flow
@@ -145,12 +146,12 @@ export default function LandingPage() {
                   Agents pay any Linkd user.
                 </h2>
                 <p>
-                  Give an agent your endpoint and it discovers the price, pays in
-                  USDC from its own Stellar wallet, and unlocks the resource. You
-                  receive in your Linkd wallet, verify anytime, on-chain.
+                  Give any agent your payment link and it reads the price, pays
+                  in USDC from its own Stellar wallet, and settles in seconds.
+                  You receive straight in your Linkd wallet, verified on-chain.
                 </p>
                 <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-                  <Link href="/login" className="btn accent">Start earning</Link>
+                  <Link href="/pay-with-agent" className="btn accent">Pay with agent guide</Link>
                   <Link href="/app" className="btn btn-outline-light">Open your Linkd</Link>
                 </div>
               </div>
@@ -199,6 +200,7 @@ export default function LandingPage() {
               <div className="footer-h">Product</div>
               <ul>
                 <li><Link href="/app">Dashboard</Link></li>
+                <li><Link href="/pay-with-agent">Pay with agent</Link></li>
                 <li><Link href="/login">Log in</Link></li>
                 <li><a href="#how">How it works</a></li>
               </ul>

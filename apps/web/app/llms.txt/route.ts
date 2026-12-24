@@ -36,6 +36,11 @@ GET ${origin}/pay/<paymentId>
    spending allowance via LinkdAgentAllowance.grant_allowance(). Agent calls
    pay_link() directly from payer to recipient inside payer-enforced bounds.
 
+## Human Setup Guide
+GET ${origin}/pay-with-agent
+Step-by-step instructions for payers to connect Crossmint, Privy, Soneso
+Stellar Agent Wallet / MCP, or @x402/stellar to pay any Linkd URL.
+
 ## Discovery Manifest
 GET ${origin}/.well-known/x402.json
 `;

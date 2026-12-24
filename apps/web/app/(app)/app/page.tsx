@@ -298,18 +298,19 @@ export default function OverviewPage() {
             </Link>
 
             <Link
-              href="/app/agents"
+              href="/pay-with-agent"
               className="card"
               style={{ textDecoration: "none", display: "block" }}
             >
               <div className="eyebrow-mono" style={{ marginBottom: 8 }}>
-                Agents
+                Guide
               </div>
               <div style={{ fontSize: 16, fontWeight: 500, marginBottom: 4 }}>
-                x402 Agent Studio
+                Pay with an AI agent
               </div>
               <p className="small muted" style={{ margin: 0 }}>
-                Test live HTTP 402 agent payments and manage delegated spending caps.
+                Share this setup guide so payers can connect Crossmint, Privy, or any Stellar x402
+                agent wallet.
               </p>
             </Link>
           </div>
