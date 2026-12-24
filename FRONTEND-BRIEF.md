@@ -30,8 +30,8 @@ Elevate layout, spacing, typography, visual hierarchy, empty states, loading sta
 
 1. **`/` (Landing page):** Marketing only (no create form, no fake product mock with invented data). Strong hero, crisp value prop ("Payments, one link away"), how it works, honest testnet note, FAQ, clean footer. CTAs route to `/login`.
 2. **`/login`:** Crisp split-screen or editorial auth flow for Privy Email OTP + 6-digit code + secondary **Sign in with passkey** button + clean Preview mode banner when Privy is unset.
-3. **`/app` (Overview):** Standout USDC balance card (copy, QR, Stellar Expert link, **Add test funds** button) paired with the `CreateLink` studio (short URL copy, QR, WhatsApp/X/Email share).
-4. **`/app/links`:** Polished links ledger with status filters (`All`, `Paid`, `Partial`, `Unpaid`, `Expired`), clean progress bars, copy/share actions, and live on-chain re-verification.
+3. **`/app` (Overview):** **Remove `CreateLink` from Overview.** Keep Overview clean and focused on the USDC balance card (copy, QR, Stellar Expert link, **Add test funds** button), quick summary / recent activity snapshot, and a clear CTA button linking to `/app/links` to create a new payment link.
+4. **`/app/links` (Links tab):** **Move `CreateLink` here** (for example a clean top studio or a **New link** drawer/modal alongside the `MyLinks` ledger, status filters `All`, `Paid`, `Partial`, `Unpaid`, `Expired`, progress bars, copy/share actions, and live on-chain re-verification).
 5. **`/app/agents`:** Clear, developer-friendly x402 API studio (curl snippet, live link registration, HTTP 402 probe, contract details) + `AgentAllowancePanel` (Authorize AI Agent form + Active Delegations progress bars + Revoke confirmation).
 6. **`/app/activity`:** Clean incoming/outgoing transfer feed with counterparty truncation, memo tags, timestamps, and Stellar Expert receipt links.
 7. **`/app/profile`:** Rounded-square `@winkfold/avatars` (`Alan Turing`, `doodles`, `squircle`), color picker, display name, `@username`, bio, linked email, and receiving Stellar address.
