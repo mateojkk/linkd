@@ -56,7 +56,12 @@ resourceServer.onAfterSettle(async (ctx) => {
     if (!ctx?.result?.success || !txHash || !recordSettlementFn) return;
     const linkId = extractLinkIdFromSettlementContext(ctx);
     if (linkId) {
-      await recordSettlementFn(linkId, txHash, true);
+      await recordSettlementFn(linkId, txHash, true, {
+        amountStroops: ctx?.requirements?.amount
+          ? BigInt(ctx.requirements.amount)
+          : null,
+        payer: ctx?.result?.payer || null,
+      });
     }
   } catch (err) {
     console.error("[linkd-x402] failed to persist settlement hint:", err);
@@ -75,7 +80,7 @@ const { app, recordVerifiedSettlement } = createApp({
   corsOrigin: CORS_ORIGIN,
   facilitatorMode: "openzeppelin",
   deferredSettlement: true,
-  createPaymentMiddleware: (link, routeKey, price) =>
+  createPaymentMiddleware: (link, routeKey, price, meta = {}) =>
     paymentMiddleware(
       {
         [routeKey]: {
@@ -84,8 +89,11 @@ const { app, recordVerifiedSettlement } = createApp({
             price,
             network: NETWORK,
             payTo: link.recipient,
+            extra: meta.extra || {},
           },
-          description: `Linkd paid resource for link ${link.id}: ${link.description || "payment link"}`,
+          description: meta.description || link.description || "Linkd payment link",
+          mimeType: meta.mimeType || "application/json",
+          ...(meta.resourceUrl ? { resource: meta.resourceUrl } : {}),
         },
       },
       resourceServer

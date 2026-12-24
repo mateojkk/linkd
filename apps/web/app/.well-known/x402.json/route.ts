@@ -27,9 +27,17 @@ export function GET(request: Request) {
       issuer: usdcIssuer,
     },
     unifiedPayPattern: `${origin}/pay/{paymentId}`,
+    statusEndpointPattern: `${origin}/api/links/{paymentId}/status`,
     contentNegotiation: {
-      human: "Accept: text/html -> checkout page",
-      agent: "Accept: application/json (or PAYMENT-SIGNATURE header) -> HTTP 402 / x402 v2",
+      human: "Accept: text/html -> server-rendered checkout page with Open Graph tags",
+      agent: "Accept: application/json (or PAYMENT-SIGNATURE header) -> HTTP 402 / x402 v2 (Cache-Control: no-store)",
+    },
+    notes: {
+      defaultSdkSpendCapWarning:
+        "@x402/core defaults to a $1 per-payment cap. Raise maxAmountPerPayment explicitly to the confirmed link amount in integer stroops (7 decimals).",
+      timeoutRecovery:
+        "On timeout after sending PAYMENT-SIGNATURE, always poll statusEndpointPattern first before retrying.",
+      untrustedFields: ["description", "recipientName", "recipientHandle"],
     },
     facilitator: {
       provider: "OpenZeppelin Channels",
@@ -49,5 +57,7 @@ export function GET(request: Request) {
       ],
     },
     docs: `${origin}/llms.txt`,
+    openapi: `${origin}/openapi.json`,
+    guide: `${origin}/pay-with-agent`,
   });
 }

@@ -2,15 +2,26 @@ import { NextResponse } from "next/server";
 import { createLink, isValidStellarAddress, toPublicJSON } from "@linkd/core";
 import {
   getPaymentLinkByIdOrPaymentId,
+  getRecipientProfile,
   insertPaymentLink,
   isPostgresConfigured,
   listPaymentLinksByRecipient,
   paymentLinkRowToPublic,
+  sanitizeCreatorText,
 } from "@/lib/db";
 import { checkRelayRateLimit, validateRelayOrigin } from "@/lib/relay-policy";
 import { getSessionSecret, verifySessionValue } from "@/lib/session-cookie";
+import {
+  getEmailLinkByContract,
+  getEmailLinkByCredentialId,
+} from "@/lib/smart-account-births";
 
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, private",
+  Pragma: "no-cache",
+};
 
 function getAgentApiBase(): string | null {
   const raw = (process.env.AGENT_API_URL || process.env.NEXT_PUBLIC_AGENT_API_URL || "").trim();
@@ -29,17 +40,25 @@ function readCookie(cookieHeader: string | null, name: string): string | null {
   return null;
 }
 
-async function requireAuthIfConfigured(request: Request): Promise<boolean> {
-  const mustAuth =
-    process.env.LINKD_REQUIRE_AUTH === "1" ||
-    (process.env.NODE_ENV === "production" &&
-      Boolean(process.env.NEXT_PUBLIC_PRIVY_APP_ID?.trim()));
-  if (!mustAuth) return true;
+async function getAuthenticatedSession(
+  request: Request
+): Promise<Awaited<ReturnType<typeof verifySessionValue>>> {
   const secret = getSessionSecret();
-  if (!secret) return false;
+  if (!secret) return null;
   const token = readCookie(request.headers.get("cookie"), "linkd_party");
   const session = await verifySessionValue(token, secret);
-  return Boolean(session && (session.mode === "privy" || session.mode === "smart-account"));
+  if (session && (session.mode === "privy" || session.mode === "smart-account")) {
+    return session;
+  }
+  return null;
+}
+
+function isAuthRequired(): boolean {
+  return (
+    process.env.LINKD_REQUIRE_AUTH === "1" ||
+    (process.env.NODE_ENV === "production" &&
+      Boolean(process.env.NEXT_PUBLIC_PRIVY_APP_ID?.trim()))
+  );
 }
 
 /**
@@ -60,12 +79,15 @@ export async function GET(request: Request) {
   if (isPostgresConfigured()) {
     try {
       const rows = await listPaymentLinksByRecipient(recipient);
-      return NextResponse.json({
-        links: rows.map((row) => ({
-          ...paymentLinkRowToPublic(row),
-          payUrl: `/pay/${row.payment_id}`,
-        })),
-      });
+      return NextResponse.json(
+        {
+          links: rows.map((row) => ({
+            ...paymentLinkRowToPublic(row),
+            payUrl: `/pay/${row.payment_id}`,
+          })),
+        },
+        { headers: NO_STORE_HEADERS }
+      );
     } catch (err) {
       return NextResponse.json(
         { error: err instanceof Error ? err.message : "Database lookup failed." },
@@ -83,7 +105,7 @@ export async function GET(request: Request) {
       cache: "no-store",
     });
     const data = await res.json().catch(() => ({ error: `Upstream HTTP ${res.status}` }));
-    return NextResponse.json(data, { status: res.status });
+    return NextResponse.json(data, { status: res.status, headers: NO_STORE_HEADERS });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to reach metadata API." },
@@ -119,8 +141,9 @@ export async function POST(request: Request) {
     );
   }
 
-  if (!(await requireAuthIfConfigured(request))) {
-    return NextResponse.json({ error: "Not authenticated." }, { status: 401 });
+  const session = await getAuthenticatedSession(request);
+  if (isAuthRequired() && !session) {
+    return NextResponse.json({ error: "Not authenticated." }, { status: 401, headers: NO_STORE_HEADERS });
   }
 
   let body: {
@@ -154,6 +177,32 @@ export async function POST(request: Request) {
       assetCode === "USDC"
         ? "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"
         : null;
+    let resolvedCreatedBy: string | null = body.createdBy
+      ? sanitizeCreatorText(body.createdBy, 80) || null
+      : null;
+    if (!resolvedCreatedBy && session) {
+      try {
+        const rec =
+          session.mode === "privy" && session.sub.startsWith("did:privy:")
+            ? await getEmailLinkByCredentialId(session.sub)
+            : await getEmailLinkByContract(session.sub);
+        if (rec) {
+          resolvedCreatedBy = rec.username
+            ? `@${sanitizeCreatorText(rec.username.replace(/^@+/, ""), 40)}`
+            : rec.displayName
+              ? sanitizeCreatorText(rec.displayName, 80)
+              : rec.contractId;
+        } else {
+          const profile = await getRecipientProfile(String(body.recipient || ""));
+          if (profile) {
+            resolvedCreatedBy = profile.handle || profile.displayName || String(body.recipient || "");
+          }
+        }
+      } catch {
+        // Non-fatal: link creation works even if identity lookup fails.
+      }
+    }
+
     link = createLink({
       recipient: String(body.recipient || ""),
       amount,
@@ -162,13 +211,13 @@ export async function POST(request: Request) {
         body.assetIssuer !== undefined
           ? body.assetIssuer
           : process.env.NEXT_PUBLIC_ASSET_ISSUER || defaultIssuer,
-      description: body.description || "",
+      description: sanitizeCreatorText(body.description, 160),
       paymentId: body.paymentId || null,
       expiresAt: body.expiresAt ?? null,
       ttlSeconds: body.ttlSeconds ?? null,
       singleUse: body.singleUse !== false,
       slug: body.slug || null,
-      createdBy: body.createdBy || null,
+      createdBy: resolvedCreatedBy,
     });
   } catch (err) {
     const code = (err as { code?: string }).code || "INVALID_REQUEST";
@@ -228,7 +277,7 @@ export async function POST(request: Request) {
     }
     return NextResponse.json(
       { ...pub, payUrl: `/pay/${link.paymentId}` },
-      { status: 201 }
+      { status: 201, headers: NO_STORE_HEADERS }
     );
   } catch (err) {
     if ((err as { code?: string }).code === "23505") {

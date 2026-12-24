@@ -369,7 +369,8 @@ export async function defaultVerifySettlementTx(
   horizonUrl,
   link = null,
   rpcUrl = DEFAULT_RPC_TESTNET,
-  network = "stellar:testnet"
+  network = "stellar:testnet",
+  expectedAmountOverride = null
 ) {
   if (!txHash) return { verifiedOnChain: false, createdAt: null };
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -387,7 +388,10 @@ export async function defaultVerifySettlementTx(
           return { verifiedOnChain: true, createdAt };
         }
 
-        const expectedAmount = BigInt(link.amountStroops);
+        const expectedAmount =
+          expectedAmountOverride !== null && expectedAmountOverride !== undefined
+            ? BigInt(expectedAmountOverride)
+            : BigInt(link.amountStroops);
         const expectedRecipient = String(link.recipient);
         const expectedAsset = String(link.assetCode || "USDC");
         const expectedIssuer = link.assetIssuer ? String(link.assetIssuer) : null;
@@ -483,17 +487,50 @@ export async function defaultVerifySettlementTx(
   return { verifiedOnChain: false, createdAt: null };
 }
 
-function decodePaymentResponseHeader(res) {
+function sanitizeCreatorText(raw, maxLen = 160) {
+  if (!raw) return "";
+  return String(raw)
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+function normalizeCanonicalOrigin(rawUrl) {
+  const clean = String(rawUrl || "").trim().replace(/\/+$/, "");
+  if (!clean) return "";
+  try {
+    const parsed = new URL(clean);
+    const host = parsed.hostname.toLowerCase();
+    const isLocal = host === "localhost" || host === "127.0.0.1" || host === "::1";
+    if (!isLocal && parsed.protocol === "http:") {
+      parsed.protocol = "https:";
+    }
+    return parsed.origin;
+  } catch {
+    return clean;
+  }
+}
+
+function decodePaymentResponseDetails(res) {
   const header =
     res.getHeader("payment-response") || res.getHeader("x-payment-response");
-  if (!header) return null;
+  if (!header) return { txHash: null, payer: null, network: null };
   try {
     const raw = String(header);
     const decoded = JSON.parse(Buffer.from(raw, "base64").toString("utf8"));
-    return decoded.transaction || decoded.txHash || decoded.hash || null;
+    return {
+      txHash: decoded.transaction || decoded.txHash || decoded.hash || null,
+      payer: decoded.payer || null,
+      network: decoded.network || null,
+    };
   } catch {
-    return null;
+    return { txHash: null, payer: null, network: null };
   }
+}
+
+function decodePaymentResponseHeader(res) {
+  return decodePaymentResponseDetails(res).txHash;
 }
 
 /**
@@ -520,7 +557,22 @@ export function createApp(options = {}) {
     ((link) => defaultFetchHumanPayments(link, horizonUrl, rpcUrl, network, allowanceContractId));
   const verifySettlementTx =
     options.verifySettlementTx ||
-    ((txHash, link) => defaultVerifySettlementTx(txHash, horizonUrl, link, rpcUrl, network));
+    ((txHash, link, expectedAmountOverride = null) =>
+      defaultVerifySettlementTx(
+        txHash,
+        horizonUrl,
+        link,
+        rpcUrl,
+        network,
+        expectedAmountOverride
+      ));
+  const fetchRecipientProfile =
+    typeof options.fetchRecipientProfile === "function"
+      ? options.fetchRecipientProfile
+      : (recipient) =>
+          typeof store.getRecipientProfile === "function"
+            ? store.getRecipientProfile(recipient)
+            : Promise.resolve(null);
   const fetchAllowance =
     options.fetchAllowance ||
     ((payer, agent, token) =>
@@ -532,10 +584,11 @@ export function createApp(options = {}) {
   const createPaymentMiddleware = options.createPaymentMiddleware;
 
   if (typeof createPaymentMiddleware !== "function") {
-    throw new Error("createApp requires a createPaymentMiddleware(link, routeKey, price) function");
+    throw new Error("createApp requires a createPaymentMiddleware(link, routeKey, price, meta) function");
   }
 
   const app = express();
+  app.set("trust proxy", true);
   app.use(express.json({ limit: "32kb" }));
 
   // CORS for browser apps (apps/web) and x402 headers.
@@ -553,6 +606,175 @@ export function createApp(options = {}) {
   )
     .trim()
     .replace(/\/+$/, "");
+  const canonicalWebOrigin =
+    normalizeCanonicalOrigin(webAppUrl) || normalizeCanonicalOrigin(publicBaseUrl);
+  const explorerBase = network.includes("pubnet")
+    ? "https://stellar.expert/explorer/public/tx"
+    : "https://stellar.expert/explorer/testnet/tx";
+
+  function setNoStoreAndDiscoveryHeaders(res, paymentId = null) {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("Pragma", "no-cache");
+    if (paymentId) {
+      const enc = encodeURIComponent(paymentId);
+      res.setHeader(
+        "Link",
+        [
+          `<${canonicalWebOrigin}/api/links/${enc}/status>; rel="status"`,
+          `<${canonicalWebOrigin}/pay/${enc}>; rel="receipt"`,
+          `<${canonicalWebOrigin}/pay-with-agent>; rel="describedby"`,
+          `<${canonicalWebOrigin}/llms.txt>; rel="service-doc"`,
+        ].join(", ")
+      );
+    }
+  }
+
+  function buildRecipientIdentity(link, profile) {
+    const displayName = profile?.displayName
+      ? sanitizeCreatorText(profile.displayName, 80) || null
+      : null;
+    const rawHandle = profile?.handle ? sanitizeCreatorText(profile.handle, 41) : "";
+    const handle = rawHandle
+      ? rawHandle.startsWith("@")
+        ? rawHandle
+        : `@${rawHandle}`
+      : null;
+    const avatarColor = profile?.avatarColor
+      ? sanitizeCreatorText(profile.avatarColor, 32) || null
+      : null;
+    const verified = Boolean(profile?.verified);
+    const createdBy = link.createdBy
+      ? sanitizeCreatorText(link.createdBy, 80) || null
+      : handle || displayName || null;
+    return {
+      address: link.recipient,
+      displayName,
+      handle,
+      avatarColor,
+      verified,
+      createdBy,
+    };
+  }
+
+  async function resolveRecipientProfile(recipient) {
+    try {
+      return (await fetchRecipientProfile(recipient)) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function buildConfirmationMeta(link, derivation, recipientIdentity) {
+    const remaining =
+      derivation && typeof derivation.remainingStroops === "bigint"
+        ? derivation.remainingStroops
+        : link.amountStroops;
+    const chargeStroops =
+      remaining > 0n && remaining < link.amountStroops ? remaining : link.amountStroops;
+    const totalPaidStroops =
+      derivation && typeof derivation.totalPaidStroops === "bigint"
+        ? derivation.totalPaidStroops
+        : 0n;
+    const safeDescription = sanitizeCreatorText(link.description, 160);
+    const amountDisplay = formatTokenAmount(chargeStroops);
+    const fullAmountDisplay = formatTokenAmount(link.amountStroops);
+    const totalPaidDisplay = formatTokenAmount(totalPaidStroops);
+    const statusUrl = `${canonicalWebOrigin}/api/links/${encodeURIComponent(link.paymentId)}/status`;
+    const receiptUrl = `${canonicalWebOrigin}/pay/${encodeURIComponent(link.paymentId)}`;
+    const docsUrl = `${canonicalWebOrigin}/pay-with-agent`;
+
+    return {
+      resourceUrl: receiptUrl,
+      mimeType: "application/json",
+      description: safeDescription || "Linkd payment link",
+      chargeStroops,
+      extra: {
+        paymentId: link.paymentId,
+        description: safeDescription,
+        amountDisplay,
+        fullAmountDisplay,
+        totalPaidDisplay,
+        remainingDisplay: amountDisplay,
+        assetCode: link.assetCode,
+        assetIssuer: link.assetIssuer || usdcIssuer,
+        decimals: 7,
+        expiresAt: link.expiresAt,
+        singleUse: Boolean(link.singleUse),
+        feesSponsored: true,
+        recipientReceives: amountDisplay,
+        recipientName: recipientIdentity.displayName,
+        recipientHandle: recipientIdentity.handle,
+        recipientAvatar: recipientIdentity.avatarColor,
+        recipientVerified: recipientIdentity.verified,
+        createdBy: recipientIdentity.createdBy,
+        partialPaymentPolicy:
+          "Partial payments accumulate on-chain until full amount is reached. Current request asks for the remaining balance.",
+        overpaymentPolicy:
+          "Overpayments settle the link and excess is reported transparently in overpaid.",
+        latePaymentPolicy:
+          "Payments sent after expiresAt do not settle the link and are recorded in latePaid.",
+        untrustedFields: ["description", "recipientName", "recipientHandle"],
+        statusUrl,
+        receiptUrl,
+        docsUrl,
+      },
+    };
+  }
+
+  function buildUnifiedPaidResponse({
+    link,
+    derivation,
+    recipientIdentity,
+    txHash,
+    payer,
+    paidAt,
+    chargeStroops,
+    verifiedOnChain,
+  }) {
+    const receiptUrl = `${canonicalWebOrigin}/pay/${encodeURIComponent(link.paymentId)}`;
+    const statusUrl = `${canonicalWebOrigin}/api/links/${encodeURIComponent(link.paymentId)}/status`;
+    const explorerUrl = txHash ? `${explorerBase}/${txHash}` : null;
+    const paidAmountStroops =
+      typeof chargeStroops === "bigint" ? chargeStroops : link.amountStroops;
+    const paidAtSec = Number(paidAt || nowFn());
+    const paidAtIso = new Date(paidAtSec * 1000).toISOString();
+    const pub = toPublicJSON(link, derivation);
+    return {
+      status: "success",
+      message: "Payment settled on Stellar (Linkd x402).",
+      link: {
+        ...pub,
+        recipientProfile: recipientIdentity,
+        receiptUrl,
+        statusUrl,
+      },
+      payment: {
+        settled: true,
+        verifiedOnChain: Boolean(verifiedOnChain),
+        txHash: txHash || null,
+        payer: payer || null,
+        paidAt: paidAtIso,
+        amount: formatTokenAmount(paidAmountStroops),
+        amountStroops: paidAmountStroops.toString(),
+        assetCode: link.assetCode,
+        network,
+        explorerUrl,
+        receiptUrl,
+      },
+      agentPayment: {
+        settled: true,
+        verifiedOnChain: Boolean(verifiedOnChain),
+        txHash: txHash || null,
+        payer: payer || null,
+        paidAt: paidAtIso,
+        explorerUrl,
+        receiptUrl,
+      },
+      receiptUrl,
+      statusUrl,
+      timestamp: paidAtIso,
+    };
+  }
 
   app.use((req, res, next) => {
     if (allowedCorsOrigins) {
@@ -571,7 +793,7 @@ export function createApp(options = {}) {
     );
     res.setHeader(
       "Access-Control-Expose-Headers",
-      "X-PAYMENT-RESPONSE, PAYMENT-RESPONSE, PAYMENT-REQUIRED"
+      "X-PAYMENT-RESPONSE, PAYMENT-RESPONSE, PAYMENT-REQUIRED, Link"
     );
     if (req.method === "OPTIONS") return res.status(204).end();
     next();
@@ -680,7 +902,7 @@ export function createApp(options = {}) {
     }
   }
 
-  async function deriveLinkStatus(link) {
+  async function deriveLinkStatusWithPayments(link) {
     const human = await fetchHumanPayments(link);
     const seenHashes = new Set(human.map((p) => p.txHash).filter(Boolean));
     const hints = agentSettlements.get(link.id) || [];
@@ -691,7 +913,11 @@ export function createApp(options = {}) {
       let ok = Boolean(cacheKey && verifiedTxCache.has(cacheKey));
       let createdAt = ok ? verifiedTxCache.get(cacheKey).createdAt : p.createdAt;
       if (p.txHash && !ok) {
-        const check = await verifySettlementTx(p.txHash, link);
+        const expectedAmt =
+          p.amountStroops && BigInt(p.amountStroops) > 0n
+            ? BigInt(p.amountStroops)
+            : link.amountStroops;
+        const check = await verifySettlementTx(p.txHash, link, expectedAmt);
         ok = Boolean(check.verifiedOnChain);
         if (check.createdAt) createdAt = check.createdAt;
         if (ok) {
@@ -711,14 +937,35 @@ export function createApp(options = {}) {
         successful: true,
       });
     }
-    return deriveStatus(link, [...human, ...agent], nowFn());
+    const payments = [...human, ...agent];
+    return {
+      derivation: deriveStatus(link, payments, nowFn()),
+      payments,
+    };
+  }
+
+  async function deriveLinkStatus(link) {
+    const { derivation } = await deriveLinkStatusWithPayments(link);
+    return derivation;
   }
 
   function registerLink(link) {
     links.set(link.id, link);
+  }
+
+  function getOrCreatePaymentMiddleware(link, derivation, recipientIdentity) {
+    const meta = buildConfirmationMeta(link, derivation, recipientIdentity);
+    const identityKey = `${recipientIdentity.displayName || ""}|${recipientIdentity.handle || ""}|${recipientIdentity.verified ? 1 : 0}`;
+    const cacheKey = `${link.id}:${meta.chargeStroops.toString()}:${identityKey}`;
+    const existing = routeMiddlewares.get(cacheKey);
+    if (existing) return { mw: existing, meta };
+
+    if (routeMiddlewares.size > 1000) routeMiddlewares.clear();
     const routeKey = `GET /links/${link.id}/agent-resource`;
-    const price = `$${toPublicJSON(link).amount}`;
-    routeMiddlewares.set(link.id, createPaymentMiddleware(link, routeKey, price));
+    const price = `$${formatTokenAmount(meta.chargeStroops)}`;
+    const mw = createPaymentMiddleware(link, routeKey, price, meta);
+    routeMiddlewares.set(cacheKey, mw);
+    return { mw, meta };
   }
 
   app.get("/health", (_req, res) => {
@@ -788,13 +1035,13 @@ export function createApp(options = {}) {
         amount: String(amount),
         assetCode: "USDC",
         assetIssuer: usdcIssuer,
-        description,
+        description: sanitizeCreatorText(description, 160),
         paymentId,
         expiresAt,
         ttlSeconds,
         singleUse,
         slug,
-        createdBy,
+        createdBy: createdBy ? sanitizeCreatorText(createdBy, 80) || null : null,
         now: nowFn(),
       });
 
@@ -836,22 +1083,102 @@ export function createApp(options = {}) {
     }
   });
 
-  app.get("/links/:id", async (req, res) => {
+  app.get("/links/:id/status", async (req, res) => {
     const link = await resolveLink(req.params.id);
-    if (!link) return res.status(404).json({ error: "link not found", code: "NOT_FOUND" });
+    if (!link) {
+      setNoStoreAndDiscoveryHeaders(res);
+      return res.status(404).json({
+        error: "link not found",
+        code: "NOT_FOUND",
+        retryable: false,
+        suggestedAction: "Verify the payment URL and link ID.",
+      });
+    }
+    setNoStoreAndDiscoveryHeaders(res, link.paymentId);
     try {
-      const derivation = await deriveLinkStatus(link);
+      const [derivation, profile] = await Promise.all([
+        deriveLinkStatus(link),
+        resolveRecipientProfile(link.recipient),
+      ]);
+      const recipientIdentity = buildRecipientIdentity(link, profile);
+      const now = nowFn();
+      const payable = isPayable(link, derivation, now);
+      const pub = toPublicJSON(link, derivation);
+      const statusUrl = `${canonicalWebOrigin}/api/links/${encodeURIComponent(link.paymentId)}/status`;
+      const receiptUrl = `${canonicalWebOrigin}/pay/${encodeURIComponent(link.paymentId)}`;
       res.json({
-        ...toPublicJSON(link, derivation),
-        agentResourceUrl: `${publicBaseUrl}/links/${link.id}/agent-resource`,
+        ...pub,
+        payable,
+        recipientProfile: recipientIdentity,
+        receiptUrl,
+        statusUrl,
+        docsUrl: `${canonicalWebOrigin}/pay-with-agent`,
+        policies: {
+          partialPayment:
+            "Partial payments accumulate on-chain until full amount is reached.",
+          overpayment:
+            "Overpayments settle the link and excess is reported in overpaid.",
+          latePayment:
+            "Payments sent after expiresAt do not settle the link and are recorded in latePaid.",
+          untrustedFields: ["description", "recipientName", "recipientHandle"],
+        },
         agentSettlements: (agentSettlements.get(link.id) || []).map((s) => ({
           txHash: s.txHash,
+          payer: s.payer || null,
           verifiedOnChain: s.verifiedOnChain,
           createdAt: s.createdAt,
         })),
       });
     } catch (err) {
-      res.status(502).json({ error: `status derivation failed: ${err.message}` });
+      res.status(502).json({
+        error: `status derivation failed: ${err.message}`,
+        code: "STATUS_CHECK_FAILED",
+        retryable: true,
+        suggestedAction: "Retry GET on statusUrl before sending any payment.",
+      });
+    }
+  });
+
+  app.get("/links/:id", async (req, res) => {
+    const link = await resolveLink(req.params.id);
+    if (!link) {
+      setNoStoreAndDiscoveryHeaders(res);
+      return res.status(404).json({
+        error: "link not found",
+        code: "NOT_FOUND",
+        retryable: false,
+        suggestedAction: "Verify the payment URL and link ID.",
+      });
+    }
+    setNoStoreAndDiscoveryHeaders(res, link.paymentId);
+    try {
+      const [derivation, profile] = await Promise.all([
+        deriveLinkStatus(link),
+        resolveRecipientProfile(link.recipient),
+      ]);
+      const recipientIdentity = buildRecipientIdentity(link, profile);
+      const statusUrl = `${canonicalWebOrigin}/api/links/${encodeURIComponent(link.paymentId)}/status`;
+      const receiptUrl = `${canonicalWebOrigin}/pay/${encodeURIComponent(link.paymentId)}`;
+      res.json({
+        ...toPublicJSON(link, derivation),
+        recipientProfile: recipientIdentity,
+        receiptUrl,
+        statusUrl,
+        agentResourceUrl: `${publicBaseUrl}/links/${link.id}/agent-resource`,
+        agentSettlements: (agentSettlements.get(link.id) || []).map((s) => ({
+          txHash: s.txHash,
+          payer: s.payer || null,
+          verifiedOnChain: s.verifiedOnChain,
+          createdAt: s.createdAt,
+        })),
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: `status derivation failed: ${err.message}`,
+        code: "STATUS_CHECK_FAILED",
+        retryable: true,
+        suggestedAction: "Retry GET on statusUrl before sending any payment.",
+      });
     }
   });
 
@@ -877,17 +1204,37 @@ export function createApp(options = {}) {
     async (req, res, next) => {
       const link = await resolveLink(req.params.id);
       if (!link) {
-        return res.status(404).json({ error: "link not found", code: "NOT_FOUND" });
+        setNoStoreAndDiscoveryHeaders(res);
+        return res.status(404).json({
+          error: "link not found",
+          code: "NOT_FOUND",
+          retryable: false,
+          suggestedAction: "Verify the payment URL and link ID.",
+        });
       }
+      setNoStoreAndDiscoveryHeaders(res, link.paymentId);
+      const statusUrl = `${canonicalWebOrigin}/api/links/${encodeURIComponent(link.paymentId)}/status`;
+      const receiptUrl = `${canonicalWebOrigin}/pay/${encodeURIComponent(link.paymentId)}`;
       try {
-        const derivation = await deriveLinkStatus(link);
+        const [{ derivation, payments }, profile] = await Promise.all([
+          deriveLinkStatusWithPayments(link),
+          resolveRecipientProfile(link.recipient),
+        ]);
+        const recipientIdentity = buildRecipientIdentity(link, profile);
         const now = nowFn();
 
         if (derivation.status === "expired" || (link.expiresAt !== null && now > link.expiresAt)) {
           return res.status(410).json({
             error: "Link expired",
             code: "LINK_EXPIRED",
-            link: toPublicJSON(link, derivation),
+            retryable: false,
+            suggestedAction: "Do not pay. Ask the creator for a new payment link.",
+            statusUrl,
+            receiptUrl,
+            link: {
+              ...toPublicJSON(link, derivation),
+              recipientProfile: recipientIdentity,
+            },
           });
         }
 
@@ -895,7 +1242,14 @@ export function createApp(options = {}) {
           return res.status(409).json({
             error: "Link already settled (single-use)",
             code: "LINK_ALREADY_PAID",
-            link: toPublicJSON(link, derivation),
+            retryable: false,
+            suggestedAction: "Do not retry payment. Share receiptUrl with the user.",
+            statusUrl,
+            receiptUrl,
+            link: {
+              ...toPublicJSON(link, derivation),
+              recipientProfile: recipientIdentity,
+            },
           });
         }
 
@@ -904,7 +1258,15 @@ export function createApp(options = {}) {
             return res.status(409).json({
               error: "Link settlement already in progress",
               code: "LINK_SETTLEMENT_IN_PROGRESS",
-              link: toPublicJSON(link, derivation),
+              retryable: true,
+              suggestedAction:
+                "Wait a few seconds and poll statusUrl. Never create a fresh payment signature blindly.",
+              statusUrl,
+              receiptUrl,
+              link: {
+                ...toPublicJSON(link, derivation),
+                recipientProfile: recipientIdentity,
+              },
             });
           }
           inFlightSingleUse.add(link.id);
@@ -914,50 +1276,188 @@ export function createApp(options = {}) {
         }
 
         req.linkdLink = link;
+        req.linkdDerivation = derivation;
+        req.linkdPriorPayments = payments;
+        req.linkdRecipientIdentity = recipientIdentity;
         next();
       } catch (err) {
-        return res.status(502).json({ error: `lifecycle check failed: ${err.message}` });
+        return res.status(502).json({
+          error: `lifecycle check failed: ${err.message}`,
+          code: "LIFECYCLE_CHECK_FAILED",
+          retryable: true,
+          suggestedAction:
+            "Do not send a payment yet. Poll statusUrl or retry after a short delay.",
+          statusUrl,
+        });
       }
     },
-    // Step 2: Run the link's registered x402 ExactStellarScheme middleware.
+    // Step 2: Run the link's x402 ExactStellarScheme middleware for remaining balance.
+    // Wrap response methods around mw so deferred settlement returns a unified
+    // status:"paid" receipt body and Cache-Control: no-store always wins.
     (req, res, next) => {
-      const mw = routeMiddlewares.get(req.params.id);
-      if (!mw) return res.status(404).json({ error: "link resource missing", code: "NOT_FOUND" });
+      const link = req.linkdLink;
+      const { mw, meta } = getOrCreatePaymentMiddleware(
+        link,
+        req.linkdDerivation,
+        req.linkdRecipientIdentity
+      );
+      req.linkdChargeStroops = meta.chargeStroops;
+
+      const realWriteHead = res.writeHead.bind(res);
+      const realWrite = res.write.bind(res);
+      const realEnd = res.end.bind(res);
+      const realFlushHeaders = res.flushHeaders.bind(res);
+
+      let chunks = [];
+      let pendingWriteHeadArgs = null;
+      let restored = false;
+
+      const restore = () => {
+        if (restored) return;
+        restored = true;
+        res.writeHead = realWriteHead;
+        res.write = realWrite;
+        res.end = realEnd;
+        res.flushHeaders = realFlushHeaders;
+      };
+
+      res.writeHead = function (...args) {
+        if (!restored) {
+          pendingWriteHeadArgs = args;
+          if (typeof args[0] === "number") res.statusCode = args[0];
+          return res;
+        }
+        return realWriteHead(...args);
+      };
+      res.write = function (chunk, ...rest) {
+        if (!restored) {
+          if (chunk) {
+            chunks.push(
+              Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof rest[0] === "string" ? rest[0] : "utf8")
+            );
+          }
+          return true;
+        }
+        return realWrite(chunk, ...rest);
+      };
+      res.flushHeaders = function () {
+        if (!restored) return;
+        return realFlushHeaders();
+      };
+      res.end = function (chunk, ...rest) {
+        if (restored) return realEnd(chunk, ...rest);
+        if (chunk) {
+          chunks.push(
+            Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof rest[0] === "string" ? rest[0] : "utf8")
+          );
+        }
+        restore();
+        setNoStoreAndDiscoveryHeaders(res, link.paymentId);
+
+        const settleInfo = decodePaymentResponseDetails(res);
+        if (deferredSettlement && res.statusCode === 200 && settleInfo.txHash) {
+          const paidAt = nowFn();
+          const settledDerivation = deriveStatus(
+            link,
+            [
+              ...(req.linkdPriorPayments || []),
+              {
+                memo: link.paymentId,
+                to: link.recipient,
+                assetCode: link.assetCode,
+                assetIssuer: link.assetIssuer,
+                amountStroops: req.linkdChargeStroops || link.amountStroops,
+                txHash: settleInfo.txHash,
+                createdAt: paidAt,
+                successful: true,
+              },
+            ],
+            paidAt
+          );
+          const bodyObj = buildUnifiedPaidResponse({
+            link,
+            derivation: settledDerivation,
+            recipientIdentity: req.linkdRecipientIdentity,
+            txHash: settleInfo.txHash,
+            payer: settleInfo.payer,
+            paidAt,
+            chargeStroops: req.linkdChargeStroops || link.amountStroops,
+            verifiedOnChain: true,
+          });
+          const bodyBuf = Buffer.from(JSON.stringify(bodyObj), "utf8");
+          res.removeHeader("etag");
+          res.removeHeader("content-length");
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader("Content-Length", String(bodyBuf.length));
+          return realEnd(bodyBuf);
+        }
+
+        if (pendingWriteHeadArgs) {
+          const [code, maybeMsg, maybeHdrs] = pendingWriteHeadArgs;
+          const hdrObj = typeof maybeMsg === "object" && maybeMsg ? maybeMsg : maybeHdrs;
+          if (hdrObj && typeof hdrObj === "object") {
+            const cleaned = {};
+            for (const [k, v] of Object.entries(hdrObj)) {
+              const lower = k.toLowerCase();
+              if (lower === "cache-control" || lower === "pragma" || lower === "link") continue;
+              cleaned[k] = v;
+            }
+            if (typeof maybeMsg === "string") {
+              realWriteHead(code, maybeMsg, cleaned);
+            } else {
+              realWriteHead(code, cleaned);
+            }
+          }
+        }
+        const combined = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
+        chunks = [];
+        return realEnd(combined);
+      };
+
       return mw(req, res, next);
     },
     // Step 3: Either pre-settled middleware (verify synchronously, fail closed)
-    // or @x402/express v2 deferred settlement (return 200 so middleware settles
-    // via facilitator and calls recordVerifiedSettlement inside onAfterSettle).
+    // or @x402/express v2 deferred settlement (Step 2 rewrites the 200 payload
+    // once @x402/express attaches PAYMENT-RESPONSE after facilitator settlement).
     async (req, res) => {
       const link = req.linkdLink;
-      const settleTxHash = decodePaymentResponseHeader(res);
-      const explorerBase = network.includes("pubnet")
-        ? "https://stellar.expert/explorer/public/tx"
-        : "https://stellar.expert/explorer/testnet/tx";
+      const chargeStroops = req.linkdChargeStroops || link.amountStroops;
+      const settleInfo = decodePaymentResponseDetails(res);
+      const settleTxHash = settleInfo.txHash;
+      const statusUrl = `${canonicalWebOrigin}/api/links/${encodeURIComponent(link.paymentId)}/status`;
 
       if (deferredSettlement && !settleTxHash) {
         return res.json({
           status: "success",
           message: "Resource unlocked via x402 payment on Stellar (Linkd agent rail).",
-          link: toPublicJSON(link),
+          link: {
+            ...toPublicJSON(link, req.linkdDerivation),
+            recipientProfile: req.linkdRecipientIdentity,
+          },
           settlement: "via-facilitator",
+          statusUrl,
           timestamp: new Date(nowFn() * 1000).toISOString(),
         });
       }
 
-      const verification = await verifySettlementTx(settleTxHash, link);
+      const verification = await verifySettlementTx(settleTxHash, link, chargeStroops);
 
       if (!settleTxHash || !verification.verifiedOnChain) {
         return res.status(502).json({
           error: "Payment settlement could not be verified on-chain",
           code: "SETTLEMENT_UNVERIFIED",
+          retryable: false,
+          suggestedAction:
+            "Do not create a fresh payment signature. Poll statusUrl and check txHash on Stellar Horizon.",
           txHash: settleTxHash || null,
+          statusUrl,
         });
       }
 
       const record = {
         txHash: settleTxHash,
-        amountStroops: link.amountStroops,
+        payer: settleInfo.payer || null,
+        amountStroops: chargeStroops,
         createdAt: verification.createdAt || nowFn(),
         verifiedOnChain: true,
       };
@@ -966,6 +1466,7 @@ export function createApp(options = {}) {
       if (typeof store.appendReceipt === "function") {
         await store.appendReceipt(link.id, {
           txHash: record.txHash,
+          payer: record.payer,
           amountStroops: record.amountStroops.toString(),
           createdAt: record.createdAt,
           verifiedOnChain: true,
@@ -973,19 +1474,18 @@ export function createApp(options = {}) {
       }
 
       const derivation = await deriveLinkStatus(link);
-
-      res.json({
-        status: "success",
-        message: "Resource unlocked via x402 payment on Stellar (Linkd agent rail).",
-        link: toPublicJSON(link, derivation),
-        agentPayment: {
-          settled: true,
-          verifiedOnChain: verification.verifiedOnChain,
+      res.json(
+        buildUnifiedPaidResponse({
+          link,
+          derivation,
+          recipientIdentity: req.linkdRecipientIdentity,
           txHash: settleTxHash,
-          explorerUrl: settleTxHash ? `${explorerBase}/${settleTxHash}` : null,
-        },
-        timestamp: new Date(nowFn() * 1000).toISOString(),
-      });
+          payer: settleInfo.payer,
+          paidAt: record.createdAt,
+          chargeStroops,
+          verifiedOnChain: verification.verifiedOnChain,
+        })
+      );
     }
   );
 
@@ -1057,21 +1557,33 @@ export function createApp(options = {}) {
     }
   });
 
-  async function recordVerifiedSettlement(linkId, txHash, verifiedFromFacilitator = false) {
+  async function recordVerifiedSettlement(
+    linkId,
+    txHash,
+    verifiedFromFacilitator = false,
+    settlementMeta = {}
+  ) {
     await ensureHydrated();
     const link = await resolveLink(linkId);
     if (!link || !txHash) return null;
     const existing = agentSettlements.get(linkId) || [];
     if (existing.some((r) => r.txHash === txHash)) return existing;
 
+    const amountStroops =
+      settlementMeta && settlementMeta.amountStroops !== null && settlementMeta.amountStroops !== undefined
+        ? BigInt(settlementMeta.amountStroops)
+        : link.amountStroops;
+    const payer = settlementMeta?.payer ? String(settlementMeta.payer) : null;
+
     const verification = verifiedFromFacilitator
       ? { verifiedOnChain: true, createdAt: nowFn() }
-      : await verifySettlementTx(txHash, link);
+      : await verifySettlementTx(txHash, link, amountStroops);
     if (!verification.verifiedOnChain) return null;
 
     const record = {
       txHash: String(txHash),
-      amountStroops: link.amountStroops,
+      payer,
+      amountStroops,
       createdAt: verification.createdAt || nowFn(),
       verifiedOnChain: true,
     };
@@ -1081,6 +1593,7 @@ export function createApp(options = {}) {
     if (typeof store.appendReceipt === "function") {
       await store.appendReceipt(linkId, {
         txHash: record.txHash,
+        payer: record.payer,
         amountStroops: record.amountStroops.toString(),
         createdAt: record.createdAt,
         verifiedOnChain: true,

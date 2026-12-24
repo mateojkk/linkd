@@ -221,3 +221,71 @@ export async function insertPaymentLink(link: {
   );
   return res.rows[0] || null;
 }
+
+/* ------------------------------------------------------------------ */
+/* Public recipient identity & creator text sanitization              */
+/* ------------------------------------------------------------------ */
+
+export interface RecipientProfile {
+  address: string;
+  displayName: string | null;
+  handle: string | null;
+  avatarColor: string | null;
+  verified: boolean;
+}
+
+/**
+ * Strip ASCII control characters, collapse whitespace, and cap length.
+ * Used for creator-supplied fields (description, displayName, handle) before
+ * exposing them to browsers, Open Graph tags, or AI agents.
+ */
+export function sanitizeCreatorText(
+  value: string | null | undefined,
+  maxLen = 160
+): string {
+  if (!value) return "";
+  return String(value)
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+/**
+ * Fetch safe, non-sensitive public identity for a recipient Stellar address.
+ * Never returns raw email addresses.
+ */
+export async function getRecipientProfile(
+  recipient: string
+): Promise<RecipientProfile | null> {
+  if (!recipient || !isPostgresConfigured()) return null;
+  try {
+    const res = await query<{
+      display_name: string | null;
+      username: string | null;
+      avatar_color: string | null;
+      verified: boolean;
+    }>(
+      `SELECT display_name, username, avatar_color, (email IS NOT NULL) AS verified
+         FROM user_accounts
+        WHERE contract_id = $1
+        LIMIT 1`,
+      [recipient]
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    const displayName = row.display_name ? sanitizeCreatorText(row.display_name, 80) : null;
+    const cleanUser = row.username
+      ? sanitizeCreatorText(row.username.replace(/^@+/, ""), 40)
+      : "";
+    return {
+      address: recipient,
+      displayName: displayName || null,
+      handle: cleanUser ? `@${cleanUser}` : null,
+      avatarColor: row.avatar_color ? sanitizeCreatorText(row.avatar_color, 32) : null,
+      verified: Boolean(row.verified),
+    };
+  } catch {
+    return null;
+  }
+}

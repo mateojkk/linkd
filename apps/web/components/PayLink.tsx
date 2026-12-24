@@ -202,9 +202,26 @@ function truncateAddress(addr: string): string {
   return `${addr.slice(0, 7)}...${addr.slice(-7)}`;
 }
 
-export default function PayLink({ paymentId }: { paymentId: string }) {
+export interface RecipientInfo {
+  address?: string;
+  displayName: string | null;
+  handle: string | null;
+  avatarColor?: string | null;
+  verified: boolean;
+}
+
+export default function PayLink({
+  paymentId,
+  initialLink = null,
+  initialRecipient = null,
+}: {
+  paymentId: string;
+  initialLink?: LinkParams | null;
+  initialRecipient?: RecipientInfo | null;
+}) {
   const session = useLinkdSession();
-  const [link, setLink] = useState<LinkParams | null>(null);
+  const [link, setLink] = useState<LinkParams | null>(initialLink);
+  const [recipientInfo, setRecipientInfo] = useState<RecipientInfo | null>(initialRecipient);
   const [status, setStatus] = useState<Status | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -252,6 +269,11 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
       void refresh(params);
       return;
     }
+    if (initialLink && initialLink.paymentId === paymentId) {
+      setLink(initialLink);
+      void refresh(initialLink);
+      return;
+    }
     // Short link (/pay/ld_...) with no hash: fetch link parameters only from
     // the metadata API. Payment status is still derived live from Stellar.
     setLoading(true);
@@ -266,6 +288,8 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
         setLoading(false);
         return;
       }
+      const maybeProfile = (meta as { recipientProfile?: RecipientInfo | null }).recipientProfile;
+      if (maybeProfile) setRecipientInfo(maybeProfile);
       const fetched: LinkParams = {
         paymentId: meta.paymentId,
         recipient: meta.recipient,
@@ -601,7 +625,26 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
       <div className="receipt-box">
         <div className="receipt-row">
           <span className="receipt-k">To</span>
-          <span className="receipt-v">
+          <span className="receipt-v" style={{ flexWrap: "wrap", justifyContent: "flex-end", gap: 6 }}>
+            {(recipientInfo?.displayName || recipientInfo?.handle) && (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 500, color: "var(--ink)" }}>
+                <span>{recipientInfo.handle || recipientInfo.displayName}</span>
+                {recipientInfo.verified && (
+                  <span
+                    className="xs"
+                    style={{
+                      padding: "1px 6px",
+                      borderRadius: 999,
+                      background: "rgba(22,163,74,0.14)",
+                      color: "var(--accent-ink, #16a34a)",
+                      fontWeight: 600,
+                    }}
+                  >
+                    Verified
+                  </span>
+                )}
+              </span>
+            )}
             <a
               className="mono receipt-val-text"
               href={explorerAddressUrl(link.recipient)}
@@ -663,7 +706,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
       {/* Paid confirmation */}
       {status?.status === "paid" && (
         <div className="banner success" style={{ marginBottom: 14 }}>
-          <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 10, width: "100%" }}>
             <svg
               width="18"
               height="18"
@@ -679,34 +722,51 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
               <circle cx="12" cy="12" r="10" />
               <path d="M9 12l2 2 4-4" />
             </svg>
-            <div>
-              <strong>Payment verified.</strong>{" "}
-              {status.settledByTxHash && (
-                <>
-                  Receipt:{" "}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                Payment verified on Stellar
+              </div>
+              <div className="xs" style={{ lineHeight: 1.55 }}>
+                Amount paid: <strong>${formatTokenAmount(status.totalPaidStroops)} {link.assetCode}</strong>
+                {link.description ? ` for ${link.description}` : ""}
+                {recipientInfo?.handle || recipientInfo?.displayName
+                  ? ` to ${recipientInfo.handle || recipientInfo.displayName}`
+                  : ""}
+              </div>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginTop: 8 }}>
+                {status.settledByTxHash && (
                   <a
-                    className="mono"
+                    className="mono xs"
                     href={explorerTxUrl(status.settledByTxHash)}
                     target="_blank"
                     rel="noreferrer"
+                    style={{ textDecoration: "underline" }}
                   >
-                    {status.settledByTxHash.slice(0, 12)}...
+                    Tx {status.settledByTxHash.slice(0, 12)}...
                   </a>
-                </>
-              )}
-              {paidTx && paidTx !== status.settledByTxHash && (
-                <>
-                  {" "}Your receipt:{" "}
+                )}
+                {paidTx && paidTx !== status.settledByTxHash && (
                   <a
-                    className="mono"
+                    className="mono xs"
                     href={explorerTxUrl(paidTx)}
                     target="_blank"
                     rel="noreferrer"
+                    style={{ textDecoration: "underline" }}
                   >
-                    {paidTx.slice(0, 12)}...
+                    Your tx {paidTx.slice(0, 12)}...
                   </a>
-                </>
-              )}
+                )}
+                <button
+                  type="button"
+                  className="secondary xs-btn"
+                  style={{ padding: "3px 8px", fontSize: 11.5 }}
+                  onClick={() =>
+                    void copyText("receipt-url", `${window.location.origin}/pay/${link.paymentId}`)
+                  }
+                >
+                  {copiedField === "receipt-url" ? "Receipt copied" : "Copy receipt link"}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1225,7 +1285,11 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
                 </a>
               </div>
               <p className="xs muted" style={{ margin: 0, lineHeight: 1.55 }}>
-                Manual fallback: pay{" "}
+                Need testnet USDC or a quickstart?{" "}
+                <a href="/pay-with-agent" target="_blank" rel="noreferrer" style={{ textDecoration: "underline" }}>
+                  Open the agent setup guide
+                </a>
+                . Manual fallback: pay{" "}
                 <span className="mono">{truncateAddress(link.recipient)}</span> with memo{" "}
                 <span className="mono">{link.paymentId}</span>.
               </p>

@@ -205,6 +205,30 @@ function createPostgresStore(connectionString) {
       );
     },
 
+    async getRecipientProfile(recipient) {
+      if (!recipient) return null;
+      await ensureSchema();
+      try {
+        const res = await getPool().query(
+          `SELECT display_name, username, avatar_color, (email IS NOT NULL) AS verified
+             FROM user_accounts
+            WHERE contract_id = $1
+            LIMIT 1`,
+          [recipient]
+        );
+        const row = res.rows[0];
+        if (!row) return null;
+        return {
+          displayName: row.display_name ? String(row.display_name) : null,
+          handle: row.username ? `@${String(row.username)}` : null,
+          avatarColor: row.avatar_color ? String(row.avatar_color) : null,
+          verified: Boolean(row.verified),
+        };
+      } catch {
+        return null;
+      }
+    },
+
     async save(snapshot) {
       const next = writeQueue
         .catch(() => undefined)
@@ -270,6 +294,9 @@ export function createMetadataStore(storagePath) {
       },
       async appendReceipt() {
         // No-op when persistence is disabled.
+      },
+      async getRecipientProfile() {
+        return null;
       },
       async save() {
         // No-op when persistence is disabled (default for offline tests).
@@ -354,6 +381,10 @@ export function createMetadataStore(storagePath) {
       if (list.some((r) => r && r.txHash === receipt.txHash)) return;
       snap.receipts[linkId] = [...list, receipt];
       await writeFileSnapshot(snap);
+    },
+
+    async getRecipientProfile() {
+      return null;
     },
 
     async save(snapshot) {

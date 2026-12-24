@@ -66,7 +66,12 @@ if (OZ_API_KEY) {
       if (!ctx?.result?.success || !txHash || !recordSettlementFn) return;
       const linkId = extractLinkIdFromSettlementContext(ctx);
       if (linkId) {
-        await recordSettlementFn(linkId, txHash, true);
+        await recordSettlementFn(linkId, txHash, true, {
+          amountStroops: ctx?.requirements?.amount
+            ? BigInt(ctx.requirements.amount)
+            : null,
+          payer: ctx?.result?.payer || null,
+        });
       }
     } catch (err) {
       console.error("[linkd-x402] failed to persist settlement hint:", err);
@@ -75,7 +80,7 @@ if (OZ_API_KEY) {
 
   facilitatorMode = "openzeppelin";
   deferredSettlement = true;
-  createPaymentMiddleware = (link, routeKey, price) =>
+  createPaymentMiddleware = (link, routeKey, price, meta = {}) =>
     paymentMiddleware(
       {
         [routeKey]: {
@@ -84,8 +89,11 @@ if (OZ_API_KEY) {
             price,
             network: NETWORK,
             payTo: link.recipient,
+            extra: meta.extra || {},
           },
-          description: `Linkd paid resource for link ${link.id}: ${link.description || "payment link"}`,
+          description: meta.description || link.description || "Linkd payment link",
+          mimeType: meta.mimeType || "application/json",
+          ...(meta.resourceUrl ? { resource: meta.resourceUrl } : {}),
         },
       },
       resourceServer
@@ -93,29 +101,39 @@ if (OZ_API_KEY) {
 } else {
   // Secret-free mode: /health, /links, /delegations, and HTTP 402 price
   // discovery work immediately before OZ_API_KEY is configured.
-  createPaymentMiddleware = (link, _routeKey, price) => (req, res) => {
+  createPaymentMiddleware = (link, _routeKey, price, meta = {}) => (req, res) => {
     const paymentHeader =
       req.headers["payment-signature"] || req.headers["x-payment"];
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
     if (paymentHeader) {
       return res.status(503).json({
         error:
           "x402 facilitator settlement is not configured yet. Set OZ_API_KEY on this deployment.",
         code: "FACILITATOR_NOT_CONFIGURED",
+        retryable: false,
+        suggestedAction: "Configure OZ_API_KEY on the x402 API service.",
       });
     }
+    const chargeStroops = meta.chargeStroops ?? link.amountStroops;
     const requirement = {
       x402Version: 2,
       error: "Payment required",
+      resource: {
+        url: meta.resourceUrl || `${PUBLIC_BASE_URL}/pay/${link.paymentId}`,
+        description: meta.description || link.description || "Linkd payment link",
+        mimeType: meta.mimeType || "application/json",
+      },
       accepts: [
         {
           scheme: "exact",
           network: NETWORK,
           asset: link.assetCode,
           issuer: link.assetIssuer,
-          amount: link.amountStroops.toString(),
+          amount: chargeStroops.toString(),
           price,
           payTo: link.recipient,
           memo: link.paymentId,
+          extra: meta.extra || {},
         },
       ],
       facilitatorConfigured: false,
