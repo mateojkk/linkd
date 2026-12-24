@@ -315,6 +315,7 @@ export function createApp(options = {}) {
   const allowanceContractId = options.allowanceContractId || DEFAULT_ALLOWANCE_CONTRACT_ID;
   const defaultTokenContract = options.defaultTokenContract || DEFAULT_USDC_TESTNET_CONTRACT;
   const maxLinks = Number(options.maxLinks || 1000);
+  const deferredSettlement = Boolean(options.deferredSettlement);
   const nowFn = options.nowFn || (() => Math.floor(Date.now() / 1000));
   const store = createMetadataStore(options.storagePath || null);
   const fetchHumanPayments =
@@ -645,10 +646,26 @@ export function createApp(options = {}) {
       if (!mw) return res.status(404).json({ error: "link resource missing", code: "NOT_FOUND" });
       return mw(req, res, next);
     },
-    // Step 3: Facilitator settled payment -> verify on-chain and fail closed if unverified.
+    // Step 3: Either pre-settled middleware (verify synchronously, fail closed)
+    // or @x402/express v2 deferred settlement (return 200 so middleware settles
+    // via facilitator and calls recordVerifiedSettlement inside onAfterSettle).
     async (req, res) => {
       const link = req.linkdLink;
       const settleTxHash = decodePaymentResponseHeader(res);
+      const explorerBase = network.includes("pubnet")
+        ? "https://stellar.expert/explorer/public/tx"
+        : "https://stellar.expert/explorer/testnet/tx";
+
+      if (deferredSettlement && !settleTxHash) {
+        return res.json({
+          status: "success",
+          message: "Resource unlocked via x402 payment on Stellar (Linkd agent rail).",
+          link: toPublicJSON(link),
+          settlement: "via-facilitator",
+          timestamp: new Date(nowFn() * 1000).toISOString(),
+        });
+      }
+
       const verification = await verifySettlementTx(settleTxHash);
 
       if (!settleTxHash || !verification.verifiedOnChain) {
@@ -669,9 +686,6 @@ export function createApp(options = {}) {
       await persistMetadata();
 
       const derivation = await deriveLinkStatus(link);
-      const explorerBase = network.includes("pubnet")
-        ? "https://stellar.expert/explorer/public/tx"
-        : "https://stellar.expert/explorer/testnet/tx";
 
       res.json({
         status: "success",
@@ -756,5 +770,29 @@ export function createApp(options = {}) {
     }
   });
 
-  return { app, links, agentSettlements, deriveLinkStatus };
+  async function recordVerifiedSettlement(linkId, txHash, verifiedFromFacilitator = false) {
+    await ensureHydrated();
+    const link = links.get(linkId);
+    if (!link || !txHash) return null;
+    const existing = agentSettlements.get(linkId) || [];
+    if (existing.some((r) => r.txHash === txHash)) return existing;
+
+    const verification = verifiedFromFacilitator
+      ? { verifiedOnChain: true, createdAt: nowFn() }
+      : await verifySettlementTx(txHash);
+    if (!verification.verifiedOnChain) return null;
+
+    const record = {
+      txHash: String(txHash),
+      amountStroops: link.amountStroops,
+      createdAt: verification.createdAt || nowFn(),
+      verifiedOnChain: true,
+    };
+    const next = [...existing, record];
+    agentSettlements.set(linkId, next);
+    await persistMetadata();
+    return next;
+  }
+
+  return { app, links, agentSettlements, deriveLinkStatus, recordVerifiedSettlement };
 }

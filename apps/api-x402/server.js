@@ -45,7 +45,25 @@ const resourceServer = new x402ResourceServer(facilitator).register(
   new ExactStellarScheme()
 );
 
-const { app } = createApp({
+let recordSettlementFn = null;
+resourceServer.onAfterSettle(async (ctx) => {
+  try {
+    const txHash = ctx?.result?.transaction;
+    if (!ctx?.result?.success || !txHash || !recordSettlementFn) return;
+    const resourceUrl =
+      ctx?.paymentPayload?.resource?.url ||
+      ctx?.transportContext?.request?.path ||
+      "";
+    const match = String(resourceUrl).match(/\/links\/([^/?#]+)\/agent-resource/);
+    if (match?.[1]) {
+      await recordSettlementFn(decodeURIComponent(match[1]), txHash, true);
+    }
+  } catch (err) {
+    console.error("[linkd-x402] failed to persist settlement hint:", err);
+  }
+});
+
+const { app, recordVerifiedSettlement } = createApp({
   network: NETWORK,
   port: PORT,
   publicBaseUrl: PUBLIC_BASE_URL,
@@ -56,6 +74,7 @@ const { app } = createApp({
   allowanceContractId: ALLOWANCE_CONTRACT_ID,
   corsOrigin: CORS_ORIGIN,
   facilitatorMode: "openzeppelin",
+  deferredSettlement: true,
   createPaymentMiddleware: (link, routeKey, price) =>
     paymentMiddleware(
       {
@@ -72,6 +91,7 @@ const { app } = createApp({
       resourceServer
     ),
 });
+recordSettlementFn = recordVerifiedSettlement;
 
 app.listen(PORT, () => {
   console.log(`Linkd x402 server running on ${PUBLIC_BASE_URL} (${NETWORK})`);

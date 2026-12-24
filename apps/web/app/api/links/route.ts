@@ -123,14 +123,19 @@ export async function POST(request: Request) {
       typeof body.amountStroops === "string" && body.amountStroops.trim()
         ? BigInt(body.amountStroops.trim())
         : String(body.amount ?? "");
+    const assetCode = body.assetCode || process.env.NEXT_PUBLIC_ASSET_CODE || "USDC";
+    const defaultIssuer =
+      assetCode === "USDC"
+        ? "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"
+        : null;
     link = createLink({
       recipient: String(body.recipient || ""),
       amount,
-      assetCode: body.assetCode || process.env.NEXT_PUBLIC_ASSET_CODE || "USDC",
+      assetCode,
       assetIssuer:
         body.assetIssuer !== undefined
           ? body.assetIssuer
-          : process.env.NEXT_PUBLIC_ASSET_ISSUER || null,
+          : process.env.NEXT_PUBLIC_ASSET_ISSUER || defaultIssuer,
       description: body.description || "",
       paymentId: body.paymentId || null,
       expiresAt: body.expiresAt ?? null,

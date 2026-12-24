@@ -37,6 +37,8 @@ const OZ_API_KEY = process.env.OZ_API_KEY?.trim() || "";
 
 let createPaymentMiddleware;
 let facilitatorMode = "unconfigured";
+let recordSettlementFn = null;
+let deferredSettlement = false;
 
 if (OZ_API_KEY) {
   const facilitator = new HTTPFacilitatorClient({
@@ -54,7 +56,25 @@ if (OZ_API_KEY) {
     new ExactStellarScheme()
   );
 
+  resourceServer.onAfterSettle(async (ctx) => {
+    try {
+      const txHash = ctx?.result?.transaction;
+      if (!ctx?.result?.success || !txHash || !recordSettlementFn) return;
+      const resourceUrl =
+        ctx?.paymentPayload?.resource?.url ||
+        ctx?.transportContext?.request?.path ||
+        "";
+      const match = String(resourceUrl).match(/\/links\/([^/?#]+)\/agent-resource/);
+      if (match?.[1]) {
+        await recordSettlementFn(decodeURIComponent(match[1]), txHash, true);
+      }
+    } catch (err) {
+      console.error("[linkd-x402] failed to persist settlement hint:", err);
+    }
+  });
+
   facilitatorMode = "openzeppelin";
+  deferredSettlement = true;
   createPaymentMiddleware = (link, routeKey, price) =>
     paymentMiddleware(
       {
@@ -108,7 +128,7 @@ if (OZ_API_KEY) {
   };
 }
 
-const { app } = createApp({
+const { app, recordVerifiedSettlement } = createApp({
   network: NETWORK,
   port: PORT,
   publicBaseUrl: PUBLIC_BASE_URL,
@@ -119,7 +139,9 @@ const { app } = createApp({
   allowanceContractId: ALLOWANCE_CONTRACT_ID,
   corsOrigin: CORS_ORIGIN,
   facilitatorMode,
+  deferredSettlement,
   createPaymentMiddleware,
 });
+recordSettlementFn = recordVerifiedSettlement;
 
 export default app;
