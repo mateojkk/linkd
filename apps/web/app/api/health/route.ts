@@ -18,6 +18,7 @@ export function GET() {
     authMode: "smart-account",
     relayerMode: resolveRelayerMode(),
     database: isPostgresConfigured() ? "postgres" : "local-fallback",
+    commit: process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7) || null,
     time: new Date().toISOString(),
   });
 }

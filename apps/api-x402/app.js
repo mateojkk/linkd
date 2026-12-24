@@ -495,6 +495,7 @@ export function createApp(options = {}) {
       horizonUrl,
       links: links.size,
       facilitatorMode: options.facilitatorMode || "live",
+      commit: options.commit || process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7) || null,
     });
   });
 
