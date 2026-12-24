@@ -215,8 +215,10 @@ Hard engineering rules (see [`rules.md`](./rules.md) for the full list):
       `single_use_only`, `pay_direct` router emitting `LinkPaid` on-chain,
       Soroban delegation read routes, persistent metadata store, and zero-secret
       Circle Testnet USDC faucet (`POST /api/testnet/faucet`)
-- [ ] Optional: verify Tier 3 live OpenZeppelin facilitator x402 run
-      with operator `OZ_API_KEY` + Circle testnet USDC and record tx hash
+- [x] Verify Tier 3 live OpenZeppelin facilitator x402 run against
+      `https://linkd-x402.vercel.app` with Circle testnet USDC (`ld_8f7a7542dbdd4421`,
+      tx `f5f5dc706cf793e393cb88d936b4db746a7066ffc7645adab2de441651fbd44c`,
+      ledger `6417057`, `HTTP 409` single-use replay verified)
 - [ ] Optional demo video recorded before Dec 29 submission
 
 **Explicitly out of scope:** multi-merchant marketplace, token launches,
