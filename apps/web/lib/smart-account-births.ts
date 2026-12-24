@@ -989,3 +989,69 @@ export async function recoverBirthFromStellar(
 
   return null;
 }
+
+/**
+ * Upsert a Privy Email OTP user into `user_accounts` (metadata only).
+ * Allows a Privy user to cleanly take over or create their profile row by
+ * email without colliding with legacy passkey test rows from another domain.
+ */
+export async function upsertPrivyUserAccount(params: {
+  email: string;
+  walletAddress: string;
+  privyUserId: string;
+  displayName?: string;
+}): Promise<EmailLinkRecord | null> {
+  const email = normalizeEmail(params.email);
+  if (!email) return null;
+
+  const contractId = params.walletAddress.trim();
+  const credentialId = params.privyUserId.trim() || `privy:${contractId}`;
+  const credentialIdHex = credentialIdToHex(credentialId);
+  const cleanDisplayName =
+    typeof params.displayName === "string" && params.displayName.trim().length > 0
+      ? params.displayName.trim().slice(0, 60)
+      : undefined;
+
+  if (!isPostgresConfigured()) {
+    const g = ensureLoaded();
+    const byEmail = g.__linkdEmailLinksByEmail!;
+    const byContract = g.__linkdEmailLinksByContract!;
+    const prevEmail = byEmail.get(email);
+    const prevContract = byContract.get(contractId);
+    const now = Date.now();
+    const record: EmailLinkRecord = {
+      email,
+      contractId,
+      credentialId,
+      credentialIdHex,
+      displayName: cleanDisplayName || prevContract?.displayName || prevEmail?.displayName,
+      username: prevContract?.username || prevEmail?.username,
+      bio: prevContract?.bio || prevEmail?.bio,
+      avatarColor: prevContract?.avatarColor || prevEmail?.avatarColor,
+      linkedAt: prevEmail?.linkedAt || now,
+      updatedAt: now,
+    };
+    if (prevEmail && prevEmail.contractId !== contractId) {
+      byContract.delete(prevEmail.contractId);
+    }
+    byEmail.set(email, record);
+    byContract.set(contractId, record);
+    persistStore();
+    return record;
+  }
+
+  const res = await query<UserAccountRow>(
+    `INSERT INTO user_accounts
+       (email, contract_id, credential_id, credential_id_hex, display_name)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (email) DO UPDATE SET
+       contract_id = EXCLUDED.contract_id,
+       credential_id = EXCLUDED.credential_id,
+       credential_id_hex = EXCLUDED.credential_id_hex,
+       display_name = COALESCE(EXCLUDED.display_name, user_accounts.display_name),
+       updated_at = NOW()
+     RETURNING ${USER_COLUMNS}`,
+    [email, contractId, credentialId, credentialIdHex, cleanDisplayName || null]
+  );
+  return res.rows[0] ? userRowToRecord(res.rows[0]) : null;
+}

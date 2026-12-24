@@ -24,7 +24,7 @@ export async function middleware(request: NextRequest) {
 
   const token = request.cookies.get("linkd_party")?.value;
   const session = await verifySessionValue(token, secret);
-  if (session && session.mode === "smart-account") {
+  if (session && (session.mode === "privy" || session.mode === "smart-account")) {
     return NextResponse.next();
   }
 

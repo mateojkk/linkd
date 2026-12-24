@@ -50,6 +50,7 @@ export default function SettingsPage() {
   const [linkCount, setLinkCount] = useState(0);
   const [savedNotice, setSavedNotice] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [securityBusy, setSecurityBusy] = useState("");
 
   const assetCode = process.env.NEXT_PUBLIC_ASSET_CODE || "USDC";
 
@@ -219,13 +220,128 @@ export default function SettingsPage() {
           </div>
         </section>
 
+        {/* Security: Optional Passkeys & 2FA */}
+        <section className="card">
+          <div className="panel-head">
+            <div>
+              <h2 className="panel-title">Security · Passkeys &amp; 2FA</h2>
+              <p className="panel-sub">
+                Email login stays active so changing domains or devices never locks you out. Add a
+                passkey or 2FA as optional extra security.
+              </p>
+            </div>
+          </div>
+
+          {session.mode !== "privy" ? (
+            <p className="small muted" style={{ margin: 0 }}>
+              Sign in with Privy email login to add optional passkeys and 2FA to your account.
+            </p>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="receipt-box" style={{ margin: 0 }}>
+                <div className="receipt-row">
+                  <span className="receipt-k">Primary login</span>
+                  <span className="receipt-v">{session.email || "Email OTP"}</span>
+                </div>
+                <div className="receipt-row">
+                  <span className="receipt-k">Linked passkeys</span>
+                  <span className="receipt-v">{session.linkedPasskeys.length}</span>
+                </div>
+                <div className="receipt-row">
+                  <span className="receipt-k">Passkey MFA</span>
+                  <span className="receipt-v">
+                    {session.hasPasskeyMfa ? "Enabled" : "Optional"}
+                  </span>
+                </div>
+              </div>
+
+              {session.linkedPasskeys.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {session.linkedPasskeys.map((pk) => (
+                    <div
+                      key={pk.credentialId}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                        padding: "10px 12px",
+                        borderRadius: 10,
+                        background: "var(--surface-subtle)",
+                        fontSize: 13,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 500 }}>
+                          {pk.authenticatorName || "Passkey"}
+                        </div>
+                        <div className="xs muted mono">
+                          {pk.credentialId.slice(0, 14)}...
+                          {pk.enrolledInMfa ? " · MFA" : ""}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="danger-ghost xs-btn"
+                        disabled={securityBusy === pk.credentialId}
+                        onClick={async () => {
+                          setSecurityBusy(pk.credentialId);
+                          setError("");
+                          try {
+                            await session.unlinkPasskey(pk.credentialId);
+                            setNotice("Passkey removed.");
+                          } catch (e) {
+                            setError(e instanceof Error ? e.message : "Could not remove passkey.");
+                          } finally {
+                            setSecurityBusy("");
+                          }
+                        }}
+                      >
+                        {securityBusy === pk.credentialId ? "Removing..." : "Remove"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="secondary small-btn"
+                  disabled={securityBusy === "add"}
+                  onClick={async () => {
+                    setSecurityBusy("add");
+                    setError("");
+                    try {
+                      await session.linkPasskey();
+                    } catch (e) {
+                      setError(e instanceof Error ? e.message : "Could not add passkey.");
+                    } finally {
+                      setSecurityBusy("");
+                    }
+                  }}
+                >
+                  {securityBusy === "add" ? "Opening passkey..." : "Add passkey"}
+                </button>
+                <button
+                  type="button"
+                  className="secondary small-btn"
+                  onClick={() => session.openMfaSettings()}
+                >
+                  Manage 2FA / MFA
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+
         {/* Settlement Rail */}
         <section className="card">
           <div className="panel-head">
             <div>
               <h2 className="panel-title">Settlement rail</h2>
               <p className="panel-sub">
-                Payments settle directly to your non-custodial Passkey Smart Account on Stellar.
+                Payments settle directly to your non-custodial Stellar wallet.
               </p>
             </div>
           </div>
@@ -242,8 +358,8 @@ export default function SettingsPage() {
             <div className="receipt-row">
               <span className="receipt-k">Account type</span>
               <span className="receipt-v">
-                {session.mode === "smart-account"
-                  ? "Passkey Smart Account (Soroban)"
+                {session.mode === "privy"
+                  ? "Privy embedded Stellar wallet"
                   : "Preview session"}
               </span>
             </div>

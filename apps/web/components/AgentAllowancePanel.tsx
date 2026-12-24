@@ -3,7 +3,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { formatTokenAmount, parseTokenAmount } from "@linkd/core";
 import { fetchDelegation, type DelegationInfo } from "@/lib/agent-api";
-import { grantAgentAllowance, revokeAgentAllowance } from "@/lib/smart-account";
+import {
+  grantAgentAllowanceWithPrivySigner,
+  revokeAgentAllowanceWithPrivySigner,
+} from "@/lib/linkd";
+import { useLinkdSession } from "@/components/Providers";
 
 const EXPIRY_OPTIONS = [
   { label: "1h", seconds: 3600 },
@@ -48,6 +52,7 @@ export default function AgentAllowancePanel({
   walletAddress: string | null;
   apiUrl: string;
 }) {
+  const session = useLinkdSession();
   const [agent, setAgent] = useState("");
   const [maxTotal, setMaxTotal] = useState("20");
   const [maxPerTx, setMaxPerTx] = useState("5");
@@ -84,8 +89,8 @@ export default function AgentAllowancePanel({
     setNotice("");
     const agentAddress = agent.trim();
     const filter = recipientFilter.trim();
-    if (!walletAddress) {
-      setError("Sign in with a passkey Smart Account first.");
+    if (!walletAddress || !session.signHash) {
+      setError("Sign in with your Linkd email account first.");
       return;
     }
     if (!ADDRESS_RE.test(agentAddress)) {
@@ -109,13 +114,15 @@ export default function AgentAllowancePanel({
     }
     setBusy("grant");
     try {
-      const result = await grantAgentAllowance({
+      const result = await grantAgentAllowanceWithPrivySigner({
+        payerAddress: walletAddress,
         agent: agentAddress,
         maxTotal: maxTotal.trim(),
         maxPerTx: maxPerTx.trim(),
         expiresAt: expirySeconds > 0 ? Math.floor(Date.now() / 1000) + expirySeconds : null,
         recipientFilter: filter || null,
         singleUseOnly,
+        signHash: session.signHash,
       });
       const known = loadKnownAgents(walletAddress);
       if (!known.includes(agentAddress)) {
@@ -133,11 +140,19 @@ export default function AgentAllowancePanel({
   }
 
   async function handleRevoke(agentAddress: string) {
+    if (!walletAddress || !session.signHash) {
+      setError("Sign in with your Linkd email account first.");
+      return;
+    }
     setError("");
     setNotice("");
     setBusy(`revoke:${agentAddress}`);
     try {
-      const result = await revokeAgentAllowance({ agent: agentAddress });
+      const result = await revokeAgentAllowanceWithPrivySigner({
+        payerAddress: walletAddress,
+        agent: agentAddress,
+        signHash: session.signHash,
+      });
       setNotice(`Delegation revoked. Transaction ${result.hash.slice(0, 12)}...`);
       setConfirmRevoke("");
       await refreshRows();

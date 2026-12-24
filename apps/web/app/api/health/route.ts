@@ -15,7 +15,7 @@ export function GET() {
     ok: true,
     service: "linkd-web",
     network: process.env.NEXT_PUBLIC_STELLAR_NETWORK || "stellar:testnet",
-    authMode: "smart-account",
+    authMode: process.env.NEXT_PUBLIC_PRIVY_APP_ID ? "privy" : "preview",
     relayerMode: resolveRelayerMode(),
     database: isPostgresConfigured() ? "postgres" : "local-fallback",
     commit: process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7) || null,

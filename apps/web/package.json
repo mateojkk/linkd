@@ -10,9 +10,11 @@
   "dependencies": {
     "@creit.tech/stellar-wallets-kit": "^2.8.0",
     "@linkd/core": "*",
+    "@privy-io/react-auth": "^3.54.0",
     "@stellar/stellar-sdk": "^17.4.0",
     "@winkfold/avatars": "^2.2.0",
     "geist": "^1.10.0",
+    "jose": "^6.3.1",
     "next": "^15.3.0",
     "pg": "^8.23.1",
     "qrcode": "^1.5.4",

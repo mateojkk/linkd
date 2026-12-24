@@ -13,7 +13,7 @@ import {
   isTestnetNetwork,
   payWithDemoSecret,
   payWithExternalSigner,
-  resolveLinkTokenContract,
+  payWithPrivySigner,
   TESTNET_USDC_ISSUER,
   type ClassicWalletStatus,
   type LinkParams,
@@ -26,13 +26,165 @@ import {
   type ConnectedBrowserWallet,
 } from "@/lib/browser-wallets";
 import { fetchLinkMetadata, getConfiguredAgentApiUrl } from "@/lib/agent-api";
-import { payLinkWithSmartAccount } from "@/lib/smart-account";
+import { useLoginWithEmail, useLoginWithPasskey } from "@privy-io/react-auth";
 import { formatTokenAmount, parseTokenAmount } from "@linkd/core";
 import AddTestFunds from "@/components/AddTestFunds";
 import QrCode from "@/components/QrCode";
 import { useLinkdSession } from "@/components/Providers";
 
-type PayMethod = "passkey" | "wallet" | "qr";
+type PayMethod = "email" | "wallet" | "qr";
+
+function PrivyInlineAuth({
+  displayAmount,
+  onError,
+}: {
+  displayAmount: string;
+  onError: (msg: string) => void;
+}) {
+  const { sendCode, loginWithCode } = useLoginWithEmail({
+    onError: (err) => {
+      onError(typeof err === "string" ? err : "Could not sign in with email.");
+      setBusy(false);
+    },
+  });
+  const { loginWithPasskey } = useLoginWithPasskey({
+    onError: (err) => {
+      onError(
+        typeof err === "string"
+          ? err
+          : "Passkey sign-in failed. Use your email code instead."
+      );
+      setPasskeyBusy(false);
+    },
+  });
+
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [sent, setSent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+
+  async function handleSend() {
+    const clean = email.trim();
+    if (!clean) return;
+    setBusy(true);
+    onError("");
+    try {
+      await sendCode({ email: clean });
+      setSent(true);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Could not send verification code.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleVerify() {
+    if (code.trim().length < 6) return;
+    setBusy(true);
+    onError("");
+    try {
+      await loginWithCode({ code: code.trim() });
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Invalid code.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePasskey() {
+    setPasskeyBusy(true);
+    onError("");
+    try {
+      await loginWithPasskey();
+    } catch (e) {
+      onError(
+        e instanceof Error
+          ? e.message
+          : "Passkey sign-in cancelled. Use your email code instead."
+      );
+    } finally {
+      setPasskeyBusy(false);
+    }
+  }
+
+  if (!sent) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <div className="field">
+          <label htmlFor="checkout-email-otp">Email address</label>
+          <input
+            id="checkout-email-otp"
+            type="email"
+            placeholder="you@example.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && void handleSend()}
+            disabled={busy || passkeyBusy}
+          />
+        </div>
+        <button
+          type="button"
+          className="btn-full"
+          onClick={() => void handleSend()}
+          disabled={busy || passkeyBusy || !email.trim()}
+        >
+          {busy ? "Sending code..." : `Continue with email to pay $${displayAmount}`}
+        </button>
+        <button
+          type="button"
+          className="secondary btn-full"
+          onClick={() => void handlePasskey()}
+          disabled={busy || passkeyBusy}
+        >
+          {passkeyBusy ? "Waiting for passkey..." : "Sign in with passkey"}
+        </button>
+        <p className="xs muted" style={{ textAlign: "center", margin: 0 }}>
+          Sign in from any device or browser. No wallet extension required.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <p className="xs muted" style={{ margin: 0 }}>
+        Enter the 6-digit code sent to <strong style={{ color: "var(--ink)" }}>{email}</strong>.
+      </p>
+      <input
+        type="text"
+        className="login-input login-code"
+        placeholder="6-digit code"
+        value={code}
+        onChange={(e) => setCode(e.target.value)}
+        maxLength={6}
+        inputMode="numeric"
+        onKeyDown={(e) => e.key === "Enter" && void handleVerify()}
+        disabled={busy}
+      />
+      <button
+        type="button"
+        className="btn-full"
+        onClick={() => void handleVerify()}
+        disabled={busy || code.trim().length < 6}
+      >
+        {busy ? "Verifying..." : "Verify & continue"}
+      </button>
+      <button
+        type="button"
+        className="ghost small-btn"
+        onClick={() => {
+          setSent(false);
+          setCode("");
+          onError("");
+        }}
+        disabled={busy}
+      >
+        Use a different email
+      </button>
+    </div>
+  );
+}
 
 type Status = {
   status: string;
@@ -55,14 +207,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [method, setMethod] = useState<PayMethod>("passkey");
-
-  // Passkey inline signup state
-  const [showCreatePasskey, setShowCreatePasskey] = useState(false);
-  const [signupEmail, setSignupEmail] = useState("");
-  const [signupName, setSignupName] = useState("");
-  const [signupProgress, setSignupProgress] = useState("");
-  const [creatingPasskey, setCreatingPasskey] = useState(false);
+  const [method, setMethod] = useState<PayMethod>("email");
 
   // Connected external browser/web wallet state
   const [extWallet, setExtWallet] = useState<ConnectedBrowserWallet | null>(null);
@@ -73,7 +218,6 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
   // Common checkout state
   const [secret, setSecret] = useState("");
   const [paying, setPaying] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
   const [paidTx, setPaidTx] = useState("");
   const [copiedField, setCopiedField] = useState("");
   const [payerBalanceStroops, setPayerBalanceStroops] = useState<bigint | null>(null);
@@ -186,45 +330,6 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
     }, 2000);
   }
 
-  async function handlePasskeySignIn() {
-    setSigningIn(true);
-    setError("");
-    try {
-      await session.signInWithPasskey();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not sign in with passkey.");
-    } finally {
-      setSigningIn(false);
-    }
-  }
-
-  async function handleCreatePasskey(e: React.FormEvent) {
-    e.preventDefault();
-    const email = signupEmail.trim();
-    if (!email) {
-      setError("Enter an email address to link with your passkey wallet.");
-      return;
-    }
-    setCreatingPasskey(true);
-    setSignupProgress("Starting passkey setup...");
-    setError("");
-    try {
-      await session.createPasskeyAccount(
-        { email, displayName: signupName.trim() || undefined },
-        (stage) => setSignupProgress(stage)
-      );
-      setShowCreatePasskey(false);
-      setSignupEmail("");
-      setSignupName("");
-      setSignupProgress("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create passkey wallet.");
-      setSignupProgress("");
-    } finally {
-      setCreatingPasskey(false);
-    }
-  }
-
   async function handleConnectBrowserWallet() {
     setConnectingWallet(true);
     setError("");
@@ -303,24 +408,24 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
     }
   }
 
-  async function payWithPasskeyAccount() {
-    if (!link || !status || !walletAddress) return;
+  async function payWithEmailAccount() {
+    if (!link || !status || !walletAddress || !session.signHash) return;
     const amountToPay = validatedCustomAmount();
     if (!amountToPay) return;
     setPaying(true);
     setError("");
     setPaidTx("");
     try {
-      const tokenContract = resolveLinkTokenContract(link);
-      const result = await payLinkWithSmartAccount({
-        recipient: link.recipient,
+      const result = await payWithPrivySigner({
+        address: walletAddress,
+        link,
         amount: amountToPay,
-        tokenContract,
-        paymentId: link.paymentId,
+        signHash: session.signHash,
       });
       setPaidTx(result.hash);
       setCustomAmountTouched(false);
       await refresh(link, true);
+      await refreshPayerBalance();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -637,14 +742,14 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
             <button
               type="button"
               role="tab"
-              aria-selected={method === "passkey"}
-              className={`segmented-btn${method === "passkey" ? " active" : ""}`}
+              aria-selected={method === "email"}
+              className={`segmented-btn${method === "email" ? " active" : ""}`}
               onClick={() => {
-                setMethod("passkey");
+                setMethod("email");
                 setError("");
               }}
             >
-              Passkey
+              Email
             </button>
             <button
               type="button"
@@ -672,10 +777,10 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
             </button>
           </div>
 
-          {/* Tab 1: Web2 Passkey Smart Account */}
-          {method === "passkey" && (
+          {/* Tab 1: Web2 Email (Privy embedded Stellar wallet) */}
+          {method === "email" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {session.authenticated && session.mode === "smart-account" && walletAddress ? (
+              {session.authenticated && session.mode === "privy" && walletAddress && session.signHash ? (
                 <>
                   <div
                     style={{
@@ -689,8 +794,10 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
                       fontSize: 12.5,
                     }}
                   >
-                    <span className="muted">Paying with passkey</span>
-                    <span style={{ fontWeight: 500 }} className="mono">
+                    <span className="muted" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {session.email || "Linkd account"}
+                    </span>
+                    <span style={{ fontWeight: 500, flexShrink: 0 }} className="mono">
                       {truncateAddress(walletAddress)}
                     </span>
                   </div>
@@ -726,104 +833,43 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
                   <button
                     type="button"
                     className="btn-full"
-                    onClick={() => void payWithPasskeyAccount()}
+                    onClick={() => void payWithEmailAccount()}
                     disabled={paying}
                   >
                     {paying
-                      ? "Confirming with passkey..."
-                      : `Pay $${displayAmount} ${link.assetCode} with passkey`}
+                      ? "Sending payment..."
+                      : `Pay $${displayAmount} ${link.assetCode}`}
                   </button>
                 </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="btn-full"
-                    onClick={() => void handlePasskeySignIn()}
-                    disabled={!session.ready || signingIn || creatingPasskey || !session.webAuthnSupported}
-                  >
-                    {signingIn
-                      ? "Waiting for passkey..."
-                      : `Sign in with passkey to pay $${displayAmount}`}
-                  </button>
-
-                  {!showCreatePasskey ? (
-                    <button
-                      type="button"
-                      className="secondary btn-full"
-                      onClick={() => {
-                        setShowCreatePasskey(true);
-                        setError("");
-                      }}
-                      disabled={!session.ready || !session.webAuthnSupported}
-                    >
-                      Create instant passkey wallet
-                    </button>
-                  ) : (
-                    <form
-                      onSubmit={(e) => void handleCreatePasskey(e)}
-                      style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 10,
-                        padding: 14,
-                        borderRadius: 12,
-                        background: "var(--surface-subtle)",
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                        <span className="small" style={{ fontWeight: 500 }}>
-                          New passkey wallet
-                        </span>
-                        <button
-                          type="button"
-                          className="ghost xs-btn"
-                          style={{ padding: "2px 6px", fontSize: 11 }}
-                          onClick={() => setShowCreatePasskey(false)}
-                          disabled={creatingPasskey}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                      <div className="field">
-                        <label htmlFor="checkout-email">Email</label>
-                        <input
-                          id="checkout-email"
-                          type="email"
-                          placeholder="you@example.com"
-                          value={signupEmail}
-                          onChange={(e) => setSignupEmail(e.target.value)}
-                          required
-                          disabled={creatingPasskey}
-                        />
-                      </div>
-                      <div className="field">
-                        <label htmlFor="checkout-name">Display name (optional)</label>
-                        <input
-                          id="checkout-name"
-                          type="text"
-                          placeholder="Your name"
-                          value={signupName}
-                          onChange={(e) => setSignupName(e.target.value)}
-                          disabled={creatingPasskey}
-                        />
-                      </div>
-                      <button
-                        type="submit"
-                        className="btn-full"
-                        disabled={creatingPasskey || !signupEmail.trim()}
-                      >
-                        {creatingPasskey
-                          ? signupProgress || "Creating wallet..."
-                          : "Create & continue"}
-                      </button>
-                    </form>
-                  )}
-
-                  <p className="xs muted" style={{ textAlign: "center", margin: 0 }}>
-                    No browser extension or gas required. Uses FaceID, TouchID, or device passkey.
+              ) : session.mode === "privy" ? (
+                session.authenticated ? (
+                  <p className="xs muted" style={{ margin: 0, textAlign: "center" }}>
+                    Setting up your Linkd Stellar wallet...
                   </p>
-                </>
+                ) : (
+                  <PrivyInlineAuth
+                    displayAmount={displayAmount}
+                    onError={(msg) => setError(msg)}
+                  />
+                )
+              ) : (
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                    padding: "12px 14px",
+                    borderRadius: 10,
+                    background: "var(--surface-subtle)",
+                  }}
+                >
+                  <p className="xs muted" style={{ margin: 0, lineHeight: 1.55 }}>
+                    <strong>Preview mode.</strong> Set{" "}
+                    <span className="mono">NEXT_PUBLIC_PRIVY_APP_ID</span> to enable inline email
+                    OTP checkout. Use the <strong>Browser wallet</strong> tab or{" "}
+                    <strong>Developer testnet signer</strong> below to pay right now.
+                  </p>
+                </div>
               )}
             </div>
           )}

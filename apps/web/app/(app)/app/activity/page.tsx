@@ -60,14 +60,14 @@ export default function ActivityPage() {
         {!walletAddress ? (
           <div style={{ padding: "24px 0", textAlign: "center" }}>
             <div style={{ fontWeight: 500, fontSize: 15 }}>
-              {session.mode === "smart-account"
-                ? "Connecting your Smart Account..."
+              {session.mode === "privy"
+                ? "Connecting your Linkd wallet..."
                 : "Preview mode"}
             </div>
             <p className="small muted" style={{ margin: "6px auto 0", maxWidth: 380 }}>
-              {session.mode === "smart-account"
+              {session.mode === "privy"
                 ? "Your payment history will appear here automatically once your account loads."
-                : "Sign in with a Passkey Smart Account to track live payments on Stellar testnet."}
+                : "Sign in with email to track live payments on Stellar testnet."}
             </p>
           </div>
         ) : activity.length === 0 ? (

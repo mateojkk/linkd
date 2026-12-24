@@ -19,7 +19,7 @@ deadline 2026-12-29).
 
 ## Live deployments (Stellar Testnet)
 
-- **Web app (Passkey Smart Accounts + Supabase Postgres + USDC Faucet):** https://trylinkd.vercel.app
+- **Web app (Privy Email OTP + Optional Passkey Security + Supabase Postgres + USDC Faucet):** https://trylinkd.vercel.app
 - **x402 Agent API (OpenZeppelin Channels facilitator):** https://linkd-ugra.vercel.app
 - **Health checks:** https://trylinkd.vercel.app/api/health (`database: "postgres"`, `relayerMode: "oz-channels"`) and https://linkd-ugra.vercel.app/health (`facilitatorMode: "openzeppelin"`)
 
@@ -161,7 +161,7 @@ npm run dev          # http://localhost:3000
 | `contracts/agent-allowance` (Soroban delegated spending policy + `pay_direct`) | **Real & deployed on Stellar testnet** (`CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ`), unit-tested (`cargo test`, 6/6) and live-verified (`npm run demo:delegation`) |
 | Testnet Horizon derivation demo (Tier 2) | **Real on Stellar testnet**, verified via Horizon; uses self-issued `LINKUSD` unless `ASSET_ISSUER` is set |
 | `apps/api-x402` (x402 server, lifecycle guards, on-chain tx check) | **Real, deployed on Vercel, and live-verified** (`https://linkd-ugra.vercel.app`, `facilitatorMode: "openzeppelin"`), Tier 3 Circle testnet USDC settlement + `HTTP 409` single-use replay protection verified live on Stellar Testnet, offline lifecycle suite in `npm test` |
-| `apps/web` (sidebar workspace, dark mode, create/pay, profile, settings) | **Real & deployed on Vercel** (`https://trylinkd.vercel.app`, native WebAuthn Passkey Smart Accounts via `smart-account-kit`, any Stellar browser/web wallet checkout via `@creit.tech/stellar-wallets-kit` v2, email + profile linking, fee-sponsoring relayer, native Soroban delegation read route, Circle Testnet USDC faucet) |
+| `apps/web` (sidebar workspace, dark mode, create/pay, profile, settings) | **Real & deployed on Vercel** (`https://trylinkd.vercel.app`, Privy Email OTP + embedded Stellar wallets with optional Passkeys & 2FA/MFA in Settings, any Stellar browser/web wallet checkout via `@creit.tech/stellar-wallets-kit` v2, Supabase Postgres metadata, Circle Testnet USDC faucet; zero-secret preview mode when `NEXT_PUBLIC_PRIVY_APP_ID` is unset) |
 | Metadata DB (`db/schema.sql`) | **Real Supabase Postgres** via `DATABASE_URL` (smart account births, email links, profiles, link parameters only; zero `paid` booleans or balances). Falls back to local JSON with zero secrets for judges |
 
 ## Tech stack
@@ -170,7 +170,7 @@ npm run dev          # http://localhost:3000
 |---|---|
 | Core logic | `@linkd/core`, pure JS, BigInt stroops, `node --test` |
 | Smart contract | Rust + `soroban-sdk` 26.1 (`contracts/agent-allowance`, SEP-41 non-custodial delegation) |
-| Web | Next.js 15 (App Router), Geist, Stellar Smart Accounts (`smart-account-kit` + WebAuthn passkeys), `@winkfold/avatars` |
+| Web | Next.js 15 (App Router), Geist, Privy Email OTP + embedded Stellar wallets (optional passkeys/2FA), `@creit.tech/stellar-wallets-kit` v2, `@winkfold/avatars` |
 | Agents | x402 v2, `@x402/stellar` (Exact scheme), OpenZeppelin facilitator, CORS + lifecycle guards |
 | Chain | Stellar testnet, SEP-41 USDC (7 decimals), Horizon + Soroban RPC verification |
 

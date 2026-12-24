@@ -30,7 +30,7 @@ export default function ProfilePage() {
     setUsername(stored.username || "");
     setBio(stored.bio);
 
-    if (session.mode === "smart-account" && session.walletAddress) {
+    if (session.mode === "privy" && session.walletAddress) {
       fetch("/api/profile")
         .then(async (res) => {
           if (!res.ok) return;
@@ -62,7 +62,7 @@ export default function ProfilePage() {
     setError("");
     setSavedNotice(false);
     try {
-      if (session.mode === "smart-account" && session.walletAddress) {
+      if (session.mode === "privy" && session.walletAddress) {
         const res = await fetch("/api/profile", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -148,7 +148,7 @@ export default function ProfilePage() {
               <div className="small muted" style={{ marginTop: 2 }}>
                 {handleDisplay ? `@${handleDisplay} · ` : ""}
                 {session.email || session.userLabel || "Signed in"} ·{" "}
-                {session.mode === "smart-account" ? "Passkey Smart Account" : "Preview mode"}
+                {session.mode === "privy" ? "Linkd embedded wallet" : "Preview mode"}
               </div>
             </div>
             <button
@@ -242,7 +242,7 @@ export default function ProfilePage() {
           <div className="panel-head">
             <div>
               <h2 className="panel-title">Account</h2>
-              <p className="panel-sub">Your linked email, passkey identity, and settlement contract ID.</p>
+              <p className="panel-sub">Your linked email and non-custodial Stellar receiving address.</p>
             </div>
           </div>
 
@@ -279,7 +279,7 @@ export default function ProfilePage() {
                   </>
                 ) : (
                   <span className="muted">
-                    {session.mode === "smart-account" ? "Connecting..." : "Preview mode"}
+                    {session.mode === "privy" ? "Connecting..." : "Preview mode"}
                   </span>
                 )}
               </span>

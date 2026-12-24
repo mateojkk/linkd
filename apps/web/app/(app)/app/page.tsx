@@ -59,9 +59,9 @@ export default function OverviewPage() {
               <div>
                 <strong>Preview mode.</strong>{" "}
                 <Link href="/login" style={{ textDecoration: "underline" }}>
-                  Create a passkey Smart Account
+                  Sign in with email
                 </Link>{" "}
-                to receive real USDC on Stellar testnet with zero extensions or gas.
+                to receive real USDC on Stellar testnet with zero extensions.
               </div>
             </div>
           )}
@@ -117,8 +117,8 @@ export default function OverviewPage() {
                   <div className="wallet-meta-line">
                     <span>
                       {usdcReady
-                        ? "Passkey Smart Account · Ready to receive"
-                        : "Syncing Smart Account..."}
+                        ? "Linkd embedded wallet · Ready to receive"
+                        : "Setting up testnet USDC..."}
                     </span>
                   </div>
                 </div>
@@ -194,17 +194,17 @@ export default function OverviewPage() {
             ) : (
               <div style={{ marginTop: 20 }}>
                 <div style={{ fontSize: 20, fontWeight: 500, letterSpacing: "-0.02em" }}>
-                  {session.mode === "smart-account"
-                    ? "Connecting your Smart Account..."
+                  {session.mode === "privy"
+                    ? "Setting up your Linkd wallet..."
                     : "Preview account"}
                 </div>
                 <p
                   className="small"
                   style={{ color: "rgba(255,255,255,0.62)", margin: "8px 0 0", maxWidth: 460 }}
                 >
-                  {session.mode === "smart-account"
-                    ? "Your non-custodial passkey Smart Account is loading from Stellar testnet."
-                    : "Sign in with a passkey to create a real non-custodial Stellar Smart Account."}
+                  {session.mode === "privy"
+                    ? "Your non-custodial Stellar wallet is activating on Stellar testnet."
+                    : "Sign in with email to create a real non-custodial Stellar wallet."}
                 </p>
               </div>
             )}

@@ -39,7 +39,7 @@ curl -X POST ${cleanApi}/links \\
 
 # 2. Any AI agent fetches the returned agentResourceUrl:
 #    HTTP 402 -> agent pays USDC on Stellar -> resource unlocked`
-    : `# Sign in with a Passkey Smart Account to generate your live x402 endpoint snippet.`;
+    : `# Sign in with email to generate your live x402 endpoint snippet.`;
 
   async function copySnippet() {
     await navigator.clipboard.writeText(agentSnippet);

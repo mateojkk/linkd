@@ -69,7 +69,7 @@ export function getSessionSecret(): string | null {
 
 export interface SignedSessionPayload {
   sub: string;
-  mode: "smart-account" | "preview" | "challenge";
+  mode: "privy" | "smart-account" | "preview" | "challenge";
   exp: number; // unix seconds
 }
 
@@ -111,7 +111,12 @@ export async function verifySessionValue(
       return null;
     }
     if (parsed.exp <= nowSec) return null;
-    if (parsed.mode !== "smart-account" && parsed.mode !== "preview" && parsed.mode !== "challenge") {
+    if (
+      parsed.mode !== "privy" &&
+      parsed.mode !== "smart-account" &&
+      parsed.mode !== "preview" &&
+      parsed.mode !== "challenge"
+    ) {
       return null;
     }
     return { sub: parsed.sub, mode: parsed.mode, exp: parsed.exp };

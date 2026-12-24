@@ -32,16 +32,17 @@ rule first in this file, then make the change. No silent drift.
 8. **Landing is marketing only.** No app, no create form, and no fake
    product mock with invented data on the landing page. CTAs route
    into the gated app. The app lives in `/app` behind login.
-9. **Web2-first creator workspace, any-wallet checkout.** `/app` uses
-   native Stellar Smart Accounts (`smart-account-kit` + WebAuthn passkeys)
-   with fee-sponsored transactions as the production path, so creators
-   never have to install browser extensions, fund XLM gas, or manually
-   enable trustlines. On `/pay/[id]` checkout, Web2 Passkey Smart
-   Accounts stay the default zero-extension path, AND payers can also
+9. **Web2-first email login, optional passkey security, any-wallet checkout.**
+   `/app` uses Privy Email OTP + embedded Stellar wallets (`G...`) with
+   silent testnet XLM activation and USDC trustline setup so users can sign
+   in from any domain, browser, or device without passkey domain lock-in.
+   Passkeys and 2FA/MFA stay available as optional extra security in
+   `/app/settings` (email login remains active). On `/pay/[id]` checkout,
+   Email (Privy) stays the default zero-extension path, AND payers can also
    use any Stellar browser or web wallet they already have (via
-   `@creit.tech/stellar-wallets-kit`) or QR/manual transfer without ever
-   being forced to install an extension. Preview mode and developer
-   testnet fallbacks must be labelled honestly wherever they appear.
+   `@creit.tech/stellar-wallets-kit`) or QR/manual transfer. Preview mode
+   and developer testnet fallbacks must be labelled honestly wherever they
+   appear.
 
 ## Engineering
 

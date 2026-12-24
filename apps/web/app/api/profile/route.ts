@@ -25,7 +25,7 @@ async function getAuthenticatedContract(request: Request): Promise<string | null
   if (!secret) return null;
   const token = readCookie(request.headers.get("cookie"), "linkd_party");
   const session = await verifySessionValue(token, secret);
-  if (!session || session.mode !== "smart-account") return null;
+  if (!session || (session.mode !== "privy" && session.mode !== "smart-account")) return null;
   return session.sub;
 }
 

@@ -35,6 +35,8 @@ const nextConfig = {
       // Optional peer dependency of smart-account-kit (unused: Linkd uses passkeys only).
       "@creit-tech/stellar-wallets-kit": false,
       "@creit-tech/stellar-wallets-kit/modules/utils": false,
+      // Optional peer dependency of @privy-io/react-auth (unused: Linkd does not use Farcaster).
+      "@farcaster/mini-app-solana": false,
     };
     if (!isServer) {
       config.resolve.fallback = {

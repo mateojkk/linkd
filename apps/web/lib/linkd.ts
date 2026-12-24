@@ -668,6 +668,229 @@ export async function payWithExternalSigner(params: {
   return { hash: res.hash };
 }
 
+export type SignHashFn = (hash: `0x${string}`) => Promise<string>;
+
+function txHashHex(tx: { hash: () => Uint8Array }): `0x${string}` {
+  const bytes = tx.hash();
+  return `0x${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function attachPrivySignature(
+  tx: { signatures: unknown[] },
+  address: string,
+  signatureHex: string
+): void {
+  const clean = signatureHex.startsWith("0x") ? signatureHex.slice(2) : signatureHex;
+  const signature = Buffer.from(clean, "hex");
+  const hint = Keypair.fromPublicKey(address).signatureHint();
+  tx.signatures.push(new xdr.DecoratedSignature({ hint, signature }));
+}
+
+/** Fund a fresh classic G... testnet account via Friendbot (testnet only). */
+export async function fundWithFriendbot(address: string): Promise<void> {
+  const res = await fetch(`https://friendbot.stellar.org/?addr=${encodeURIComponent(address)}`);
+  if (!res.ok) {
+    throw new Error(`Friendbot funding failed (${res.status})`);
+  }
+}
+
+/** Sign and submit a classic Horizon transaction using Privy raw-hash signing. */
+async function buildAndSubmitHorizonWithPrivy(params: {
+  address: string;
+  buildOperation: (builder: TransactionBuilder) => TransactionBuilder;
+  memoText?: string;
+  signHash: SignHashFn;
+}): Promise<{ hash: string }> {
+  const account = await horizon.loadAccount(params.address);
+  const builder = new TransactionBuilder(account, {
+    fee: BASE_FEE,
+    networkPassphrase: NETWORK_PASSPHRASE,
+  });
+  params.buildOperation(builder);
+  if (params.memoText) builder.addMemo(Memo.text(params.memoText));
+  const tx = builder.setTimeout(180).build();
+  const signature = await params.signHash(txHashHex(tx));
+  attachPrivySignature(tx as unknown as { signatures: unknown[] }, params.address, signature);
+  const res = await horizon.submitTransaction(tx);
+  return { hash: res.hash };
+}
+
+/** Sign, submit, and poll a Soroban transaction using Privy raw-hash signing. */
+async function buildAndSubmitSorobanWithPrivy(params: {
+  address: string;
+  operation: ReturnType<Contract["call"]>;
+  memoText?: string;
+  signHash: SignHashFn;
+}): Promise<{ hash: string }> {
+  const account = await sorobanRpc.getAccount(params.address);
+  const builder = new TransactionBuilder(account, {
+    fee: BASE_FEE,
+    networkPassphrase: NETWORK_PASSPHRASE,
+  }).addOperation(params.operation);
+  if (params.memoText) builder.addMemo(Memo.text(params.memoText));
+  const tx = builder.setTimeout(180).build();
+  const prepared = await sorobanRpc.prepareTransaction(tx);
+  const signature = await params.signHash(txHashHex(prepared));
+  attachPrivySignature(
+    prepared as unknown as { signatures: unknown[] },
+    params.address,
+    signature
+  );
+  const sendRes = await sorobanRpc.sendTransaction(prepared);
+  if (sendRes.status === "ERROR" || sendRes.status === "TRY_AGAIN_LATER") {
+    throw new Error(`Soroban transaction rejected (${sendRes.status})`);
+  }
+  return pollSorobanTx(sendRes.hash);
+}
+
+/**
+ * Pay a link using the signed-in Privy embedded Stellar wallet (G...).
+ * Supports both classic (G...) and Soroban Smart Account (C...) recipients.
+ */
+export async function payWithPrivySigner(params: {
+  address: string;
+  link: LinkParams;
+  amount: string;
+  signHash: SignHashFn;
+}): Promise<{ hash: string }> {
+  const payAmount = params.amount.trim();
+  if (isContractAddress(params.link.recipient)) {
+    const tokenContractId = resolveLinkTokenContract(params.link);
+    const tokenContract = new Contract(tokenContractId);
+    const amountStroops = parseTokenAmount(payAmount);
+    return buildAndSubmitSorobanWithPrivy({
+      address: params.address,
+      memoText: params.link.paymentId,
+      signHash: params.signHash,
+      operation: tokenContract.call(
+        "transfer",
+        new Address(params.address).toScVal(),
+        new Address(params.link.recipient).toScVal(),
+        nativeToScVal(amountStroops, { type: "i128" })
+      ),
+    });
+  }
+
+  const asset = resolveLinkAsset(params.link);
+  return buildAndSubmitHorizonWithPrivy({
+    address: params.address,
+    signHash: params.signHash,
+    memoText: params.link.paymentId,
+    buildOperation: (builder) =>
+      builder.addOperation(
+        Operation.payment({
+          destination: params.link.recipient,
+          asset,
+          amount: payAmount,
+        })
+      ),
+  });
+}
+
+/** Add a trustline for the link asset on a Privy embedded Stellar wallet (G...). */
+export async function addTrustlineWithPrivySigner(params: {
+  address: string;
+  link: Pick<LinkParams, "assetCode" | "assetIssuer">;
+  signHash: SignHashFn;
+}): Promise<{ hash: string }> {
+  const issuer =
+    params.link.assetIssuer ||
+    (params.link.assetCode === "USDC" ? TESTNET_USDC_ISSUER : null);
+  if (!issuer) {
+    throw new Error(`Asset ${params.link.assetCode} requires an issuer.`);
+  }
+  const asset = new Asset(params.link.assetCode, issuer);
+  return buildAndSubmitHorizonWithPrivy({
+    address: params.address,
+    signHash: params.signHash,
+    buildOperation: (builder) =>
+      builder.addOperation(Operation.changeTrust({ asset, limit: "1000000000" })),
+  });
+}
+
+/**
+ * Authorize an AI agent via LinkdAgentAllowance (approve + grant_allowance)
+ * signed by the Privy embedded Stellar wallet (G...).
+ */
+export async function grantAgentAllowanceWithPrivySigner(params: {
+  payerAddress: string;
+  agent: string;
+  maxTotal: string;
+  maxPerTx: string;
+  expiresAt: number | null;
+  recipientFilter: string | null;
+  singleUseOnly: boolean;
+  signHash: SignHashFn;
+  tokenContract?: string;
+}): Promise<{ approveTxHash: string; grantTxHash: string }> {
+  const tokenContractId = params.tokenContract || TESTNET_USDC_CONTRACT;
+  const maxTotalStroops = parseTokenAmount(params.maxTotal);
+  const maxPerTxStroops = parseTokenAmount(params.maxPerTx);
+  const latestLedger = await sorobanRpc.getLatestLedger();
+  const expirationLedger = latestLedger.sequence + 500_000;
+
+  const token = new Contract(tokenContractId);
+  const approveRes = await buildAndSubmitSorobanWithPrivy({
+    address: params.payerAddress,
+    signHash: params.signHash,
+    operation: token.call(
+      "approve",
+      new Address(params.payerAddress).toScVal(),
+      new Address(TESTNET_ALLOWANCE_CONTRACT).toScVal(),
+      nativeToScVal(maxTotalStroops, { type: "i128" }),
+      nativeToScVal(expirationLedger, { type: "u32" })
+    ),
+  });
+
+  const allowanceContract = new Contract(TESTNET_ALLOWANCE_CONTRACT);
+  const expiresVal =
+    params.expiresAt !== null
+      ? nativeToScVal(BigInt(params.expiresAt), { type: "u64" })
+      : xdr.ScVal.scvVoid();
+  const recipientFilterVal = params.recipientFilter
+    ? new Address(params.recipientFilter).toScVal()
+    : xdr.ScVal.scvVoid();
+
+  const grantRes = await buildAndSubmitSorobanWithPrivy({
+    address: params.payerAddress,
+    signHash: params.signHash,
+    operation: allowanceContract.call(
+      "grant_allowance",
+      new Address(params.payerAddress).toScVal(),
+      new Address(params.agent).toScVal(),
+      new Address(tokenContractId).toScVal(),
+      nativeToScVal(maxTotalStroops, { type: "i128" }),
+      nativeToScVal(maxPerTxStroops, { type: "i128" }),
+      expiresVal,
+      recipientFilterVal,
+      nativeToScVal(params.singleUseOnly, { type: "bool" })
+    ),
+  });
+
+  return { approveTxHash: approveRes.hash, grantTxHash: grantRes.hash };
+}
+
+/** Revoke an AI agent allowance on LinkdAgentAllowance signed by Privy. */
+export async function revokeAgentAllowanceWithPrivySigner(params: {
+  payerAddress: string;
+  agent: string;
+  signHash: SignHashFn;
+  tokenContract?: string;
+}): Promise<{ hash: string }> {
+  const tokenContractId = params.tokenContract || TESTNET_USDC_CONTRACT;
+  const allowanceContract = new Contract(TESTNET_ALLOWANCE_CONTRACT);
+  return buildAndSubmitSorobanWithPrivy({
+    address: params.payerAddress,
+    signHash: params.signHash,
+    operation: allowanceContract.call(
+      "revoke_allowance",
+      new Address(params.payerAddress).toScVal(),
+      new Address(params.agent).toScVal(),
+      new Address(tokenContractId).toScVal()
+    ),
+  });
+}
+
 /**
  * Pay a link from the browser with a **testnet-only demo secret** (G... keypair).
  * The secret is used in-memory to sign and is never sent anywhere.
