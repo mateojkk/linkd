@@ -1,106 +1,104 @@
-# Linkd Frontend Brief
+# Linkd Frontend Brief: Full UI Redesign Sprint
 
-> **Status update (2026-12-23):** Tasks 1 to 4 below are complete and merged on `master`! Your next assignment is **[`DB-BRIEF.md`](./DB-BRIEF.md)** (wiring Postgres via `DATABASE_URL` with zero-secret local fallback).
+> **Deadline:** Stellar Hacks: Full Orbit closes **2026-12-29 12:00 UTC-8**.
+> **Live Web:** https://trylinkd.vercel.app
+> **Live x402 API:** https://linkd-ugra.vercel.app
+> **Deployed Contract (v3):** `CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ`
 
-Welcome to **Linkd** (payment links for people and AI agents on Stellar), built for **Stellar Hacks: Full Orbit** (deadline: **2026-12-29 12:00 UTC-8**).
+**Read first:** [`rules.md`](./rules.md), [`AGENTS.md`](./AGENTS.md), and [`brief.md`](./brief.md).
 
-**Read these three files first:** [`brief.md`](./brief.md), [`rules.md`](./rules.md), and [`AGENTS.md`](./AGENTS.md).
+## Tonight's Mission: Full Visual Redesign (Upgrade Only, Zero Downgrades)
 
-## Ownership Split
+The backend, auth, database, smart contract, x402 API, and deployments are **done and live on `master`**. Your job tonight is to redesign the entire frontend experience across **every route** so Linkd looks and feels like a flagship fintech product (clean, confident, crisp hierarchy, real polish), **not a downgrade or a rough template**.
 
-- **Backend (`apps/api-x402`, `contracts/`, `packages/linkd-core`, `apps/web/app/api/*`, `apps/web/lib/*`):** Owned by Mateo. Please do not edit backend routes, smart contracts, or wallet/relayer libs without coordinating first.
-- **Frontend (`apps/web/app/(app)/*`, `apps/web/app/(auth)/*`, `apps/web/app/pay/*`, `apps/web/app/page.tsx`, `apps/web/components/*`, `apps/web/app/globals.css`):** Yours, with full creative freedom over layout, visual design, components, and polish.
+If a redesign looks flatter, noisier, harder to read, or breaks contrast/responsiveness compared to what is live today, it will not be merged. Every screen should be a clear step up.
 
-## Product & Engineering Guardrails (Do Not Break)
+## Current Live Architecture (Do Not Re-introduce Old Auth Assumptions)
 
-- **Web2-first, zero manual wallets.** Native Stellar Passkey Smart Accounts (`smart-account-kit`) only. Never add Freighter/browser extensions, XLM gas prompts, manual trustline UI, or Privy.
-- **Non-custodial, chain is the only truth.** Never invent or persist a "paid" boolean in UI state or `localStorage`. Payment status is always derived from Stellar records by `paymentId` via `lib/linkd.ts`.
-- **Integer money only.** Amounts are `BigInt` stroops (7 decimals) via `@linkd/core`. Never use floats for balances or payment math.
-- **Light and Dark modes + responsive.** Make sure every screen works cleanly in both Light and Dark themes across mobile and desktop. Use CSS theme variables (`--surface`, `--surface-subtle`, `--btn-bg`, `--btn-fg`, `--ink`, `--muted`, `--divider`) and avoid high-specificity `:root[data-theme="dark"] button` overrides that break button variants.
-- **No em dashes anywhere.** Not in UI copy, comments, docs, or commit messages. Use commas, colons, or periods.
-- **Branch + PR workflow.** Work on short-lived branches (for example `feat/ui-agent-allowance`) and open Pull Requests into `master`. Do not push directly to `master`. Keep `npm test` and `npm --workspace=@linkd/web run build` green with zero secrets.
+- **Primary login:** **Privy Email OTP** + automatic embedded Stellar wallet (`G...`) so users can sign in from any domain, browser, or device without passkey domain lock-in.
+- **Optional extra security:** **Passkeys & 2FA/MFA** live in `/app/settings` (plus a secondary **Sign in with passkey** button on `/login` and checkout). Email login always stays active.
+- **Checkout (`/pay/[id]`):** 3-way payment switcher:
+  1. **Email** (default): Privy inline 6-digit email OTP + optional passkey sign-in, or 1-click USDC pay when signed in.
+  2. **Browser wallet:** `@creit.tech/stellar-wallets-kit` v2 (Freighter, xBull, Albedo, LOBSTR, Rabet, Hana, Klever, MetaMask, etc.), plus testnet XLM, USDC trustline, and faucet helpers.
+  3. **QR / Manual:** SEP-0007 `web+stellar:pay` QR for `G...`, contract QR with honest note for `C...`, copyable recipient, amount, and required memo.
+- **Database:** Live Supabase Postgres (metadata only; payment status is always derived from Stellar).
+- **Zero-secret Preview mode:** When `NEXT_PUBLIC_PRIVY_APP_ID` is unset locally, the app boots cleanly in labelled preview mode.
 
-## Creative Freedom on UI & Design
+## Pages to Redesign
 
-You have full creative freedom across `/`, `/login`, `/app/*`, and `/pay/[id]`. Bring your own ideas for layout, visual hierarchy, component design, typography, motion, micro-interactions, and polish while keeping the product clean, modern, and Web2-native.
+Elevate layout, spacing, typography, visual hierarchy, empty states, loading states, error states, and micro-interactions across all 9 routes:
 
-- The Geist font (`GeistSans`) and `@winkfold/avatars` are already installed if you want to build on them.
-- The existing tonal styling and CSS theme variables in `apps/web/app/globals.css` are a starting baseline, not a cage. Feel free to rethink and elevate any page or component so it feels memorable and hackathon-ready.
+1. **`/` (Landing page):** Marketing only (no create form, no fake product mock with invented data). Strong hero, crisp value prop ("Payments, one link away"), how it works, honest testnet note, FAQ, clean footer. CTAs route to `/login`.
+2. **`/login`:** Crisp split-screen or editorial auth flow for Privy Email OTP + 6-digit code + secondary **Sign in with passkey** button + clean Preview mode banner when Privy is unset.
+3. **`/app` (Overview):** Standout USDC balance card (copy, QR, Stellar Expert link, **Add test funds** button) paired with the `CreateLink` studio (short URL copy, QR, WhatsApp/X/Email share).
+4. **`/app/links`:** Polished links ledger with status filters (`All`, `Paid`, `Partial`, `Unpaid`, `Expired`), clean progress bars, copy/share actions, and live on-chain re-verification.
+5. **`/app/agents`:** Clear, developer-friendly x402 API studio (curl snippet, live link registration, HTTP 402 probe, contract details) + `AgentAllowancePanel` (Authorize AI Agent form + Active Delegations progress bars + Revoke confirmation).
+6. **`/app/activity`:** Clean incoming/outgoing transfer feed with counterparty truncation, memo tags, timestamps, and Stellar Expert receipt links.
+7. **`/app/profile`:** Rounded-square `@winkfold/avatars` (`Alan Turing`, `doodles`, `squircle`), color picker, display name, `@username`, bio, linked email, and receiving Stellar address.
+8. **`/app/settings`:** Clean grouped settings: Appearance (Light / Dark / System), Link defaults (expiry, single-use), **Security: Passkeys & 2FA** (add/remove linked passkeys, manage 2FA/MFA), Settlement rail summary, Local data export/clear, and Sign out.
+9. **`/pay/[id]` (Public checkout):** Make this page feel effortlessly trustworthy and conversion-ready. Crisp hero amount, partial/paid progress bar, clean receipt card, custom amount input, polished 3-way **Email / Browser wallet / QR / Manual** switcher, collapsible **Developer testnet signer** and **Pay with an AI agent (HTTP 402)** folds, and verified on-chain receipt banners.
 
-## What Already Exists (Feel Free to Redesign & Elevate)
+Also polish shared chrome: **`AppSidebar.tsx`** (keep it compact and collapsible), loading states, banners, and button hierarchy.
 
-Treat the pages below as a working functional baseline you can improve creatively:
+## Design System & Quality Bar (Non-Negotiable)
 
-- **Marketing landing (`/`):** Dark hero, product overview, FAQ, footer. Marketing only.
-- **Passkey Smart Account auth (`/login`):** Creates and signs into real on-chain `C...` OpenZeppelin Soroban Smart Accounts via WebAuthn passkeys and fee-sponsored `/api/smart-account/relay` (zero gas, zero extensions), plus labelled preview mode.
-- **App shell (`AppSidebar.tsx`):** Collapsible left sidebar (`172px` expanded, `56px` collapsed) with Overview, Links, Agents, Activity, Profile, and Settings.
-- **Pages already built:**
-  - `/app`: Obsidian USDC balance card + `CreateLink` studio (Copy link, QR code, WhatsApp/X/Email share).
-  - `/app/links`: `MyLinks` ledger with status filters, progress bars, and live on-chain re-verification.
-  - `/app/agents`: x402 curl snippet, live endpoint registration, HTTP 402 probe, and deployed contract details.
-  - `/app/activity`: Incoming/outgoing transfer feed verified on Horizon and Soroban RPC.
-  - `/app/profile`: Rounded-square `@winkfold/avatars` (`Alan Turing`, `doodles`, `squircle`), display name, bio, settlement contract ID.
-  - `/app/settings`: Light/Dark/System theme selector, default link expiry/single-use settings, local history export/clear, and Sign out.
-  - `/pay/[id]`: Stateless checkout page with Passkey Pay, partial-payment progress bar, collapsible developer testnet signer, and Stellar Expert receipt links.
-- **Deployed Smart Contract (v3 with `pay_direct`, 2026-12-22):** `LinkdAgentAllowance` on Stellar testnet: `CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ` ([Stellar Lab](https://lab.stellar.org/r/testnet/contract/CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ)).
+- **Typography:** Geist font (`GeistSans`) only app-wide. Medium weight (`500`) primary. Use `tabular-nums` for balances, amounts, addresses, and codes.
+- **Color & surfaces:** Stark black and white tonal surfaces with restrained emerald/neon green accents reserved for settlement, live verified states, and key highlights. No loud rainbow gradients, no cluttered badge soup, no heavy nested border rings.
+- **Light + Dark modes:** Every single screen, input, modal, tab, button variant (`.primary`, `.secondary`, `.ghost`, `.on-dark`, `.danger-ghost`), QR frame, and empty state must look intentional in **both** Light and Dark themes. Never write high-specificity `:root[data-theme="dark"] button` overrides that flatten button variants.
+- **Responsive:** Zero horizontal overflow, clean wrapping, and comfortable touch targets at **390px mobile** and **1280px desktop**.
+- **Honest copy & zero em dashes:** No em dashes anywhere (UI copy, comments, docs, or commit messages). Use commas, colons, or periods. Label testnet funds, preview mode, and developer fallback honestly.
+- **No invented metrics:** Do not put fake user counts, fake volume, fake testimonials, or fake logos anywhere on `/`.
 
-## Quick Setup (5 minutes)
+## Strict File Boundaries (Do Not Touch)
 
-```bash
-git clone git@github.com:mateojkk/linkd.git
-cd linkd
-npm install
-npm test
-npm --workspace=@linkd/web run dev -- -p 8321
-```
+You may edit freely inside:
+- `apps/web/app/(landing)/*` (or `apps/web/app/page.tsx`)
+- `apps/web/app/(auth)/*`
+- `apps/web/app/(app)/*`
+- `apps/web/app/pay/*`
+- `apps/web/app/globals.css`
+- `apps/web/components/*` **except** `Providers.tsx`
 
-Open `http://localhost:8321/login`. Everything runs on Stellar testnet with zero secrets or `.env.local` required.
+**Do NOT modify these files without checking with Mateo first:**
+- `apps/api-x402/*`
+- `contracts/*`
+- `packages/linkd-core/*`
+- `db/*`
+- `apps/web/app/api/*`
+- `apps/web/lib/*`
+- `apps/web/components/Providers.tsx`
+- `apps/web/middleware.ts`
+- `apps/web/next.config.mjs`
 
-## Frontend Tasks (Your Half of the Remaining Caveats, 1 Small PR Each)
+## Features That Must Stay Intact & Working
 
-### Task 1 (Priority 1, Caveat #1): 1-Click Testnet Funding UI for `C...` Smart Accounts
+Do not remove, stub out, or hide any of these wired flows:
+- Privy Email OTP login + secondary **Sign in with passkey** on `/login` and `/pay/[id]`
+- Optional **Security: Passkeys & 2FA** card in `/app/settings` (add/remove passkey, manage 2FA/MFA)
+- **Add test funds** button calling `POST /api/testnet/faucet` on `/app` and `/pay/[id]`
+- Short-link copy/share + cross-device link sync in `CreateLink`, `MyLinks`, and `PayLink`
+- **Pay custom amount** input on `/pay/[id]` validated with `parseTokenAmount` from `@linkd/core`
+- All 3 checkout tabs on `/pay/[id]`: **Email**, **Browser wallet** (`connectBrowserWallet`, `signWithBrowserWallet`, Friendbot XLM, trustline enable, faucet), and **QR / Manual** (SEP-0007)
+- `AgentAllowancePanel` (grant/revoke via Privy signer + live delegation read)
+- `Developer testnet signer` and `Pay with an AI agent (HTTP 402)` collapsible folds on `/pay/[id]`
+- Chain-derived status only (never store or fake a `paid` boolean) and `BigInt` stroops only (never float math)
 
-Circle's external testnet faucet (`faucet.circle.com`) rejects `C...` Smart Account contract addresses. The backend endpoint `POST /api/testnet/faucet` (`{ address: walletAddress }`) is already built and verified live on Stellar testnet. It sends 25 real Circle Testnet USDC directly to `C...` Smart Accounts and returns `{ ok, asset, amount, txHash, explorerUrl }`. Your UI part:
+## Workflow & PR Gate
 
-1. In `apps/web/app/(app)/app/page.tsx`: replace the external `faucet.circle.com` link with an in-app `"Add test funds"` button that calls `POST /api/testnet/faucet` with `{ address: walletAddress }`.
-2. Show clear loading (`"Sending test funds..."`), success, and error states, and automatically call `refreshAccount(walletAddress)` when it succeeds.
-3. In `apps/web/components/PayLink.tsx`: when a signed-in Passkey payer has insufficient balance for the link, show a clean inline `"Add test funds"` action right above the Pay button so testers never get stuck.
-4. Keep the UI label honest ("Testnet funds only").
-
-### Task 2 (Priority 2, Caveat #3): AI Agent Delegation UI on `/app/agents`
-
-The hardened `LinkdAgentAllowance` contract (`CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ`) is live on testnet, and Mateo has already built the backend read routes (`GET /delegations/:payer/:agent`, `GET /delegations/links/:recipient/:paymentId`) and client helpers (`grantAgentAllowance`, `revokeAgentAllowance` in `apps/web/lib/smart-account.ts`, `fetchDelegation` in `apps/web/lib/agent-api.ts`). Your UI part:
-
-1. Create `apps/web/components/AgentAllowancePanel.tsx` and mount it inside `apps/web/app/(app)/app/agents/page.tsx`.
-2. Build an **"Authorize AI Agent"** form with:
-   - Agent Stellar address (`G...` or `C...`)
-   - Total spending cap (USDC)
-   - Per-transaction cap (USDC)
-   - Expiry selector (`1h`, `24h`, `7d`, `Never`)
-   - Optional recipient restriction
-   - Payer-enforced `single_use_only` toggle (on by default)
-3. Build an **"Active Delegations"** list displaying spent vs remaining progress bars, expiry time, and a **"Revoke"** button (with clear confirmation state).
-4. Call the live helpers directly (already merged on `master` and ready to use).
-
-### Task 3 (Priority 3, Caveat #4): Short-Link Copy/Share & Cross-Device Links Sync
-
-Mateo has already added the backend metadata store (`apps/api-x402/store.js`), same-origin proxy (`GET /api/links/[id]`), and client helpers (`fetchLinkMetadata`, `fetchRecipientLinks` in `apps/web/lib/agent-api.ts`). Your UI part:
-
-1. In `apps/web/components/CreateLink.tsx`: when link registration returns a short URL (`/pay/ld_...`), display and copy the clean short URL (and use it in QR / WhatsApp / X / Email share actions). Fall back automatically to the stateless `#<base64>` URL when the metadata API is offline.
-2. In `apps/web/components/MyLinks.tsx`: merge backend `GET /links?recipient=<walletAddress>` link parameters with local browser links (deduped by `paymentId`) so users see their links across devices. Always derive payment status live from Stellar.
-3. In `apps/web/components/PayLink.tsx`: when `window.location.hash` is empty on `/pay/[id]`, show a clean loading state while calling the metadata API fallback to fetch link parameters (never payment status).
-
-### Task 4 (Priority 4): Partial-Payment Checkout UX & Light/Mobile QA
-
-1. In `apps/web/components/PayLink.tsx`: add an optional **"Pay custom amount"** input (defaulting to the full remaining amount, validated with `parseTokenAmount` from `@linkd/core`) so anyone can test paying `$8` then `$12` on a `$20` link directly in the UI.
-2. Run a full responsive QA pass at **390px mobile** and **1280px desktop** in both **Light** and **Dark** modes across `/`, `/login`, `/app`, `/app/links`, `/app/agents`, `/app/activity`, `/app/profile`, `/app/settings`, and `/pay/[id]`.
-3. Fix any overflow, truncation, contrast, or spacing glitches as part of your visual polish.
-
-## PR Checklist
-
-- [ ] `npm test` passes (offline, zero secrets).
-- [ ] `npm --workspace=@linkd/web run build` passes (zero secrets).
-- [ ] Zero `.env` files, API keys, or secret keys staged or committed.
-- [ ] Zero em dashes anywhere in added or edited text.
-- [ ] No backend files (`apps/api-x402`, `contracts/`, `packages/linkd-core`, `apps/web/app/api/*`, `apps/web/lib/*`) modified without coordinating with Mateo.
-- [ ] Attach Light mode, Dark mode, and mobile screenshots for every UI PR.
+1. Branch off latest `master`:
+   ```bash
+   git fetch origin && git checkout master && git pull origin master
+   git checkout -b feat/ui-redesign
+   ```
+2. Run locally (works with zero secrets in preview mode, or set `NEXT_PUBLIC_PRIVY_APP_ID` in `apps/web/.env.local` for full email login):
+   ```bash
+   npm install
+   npm --workspace=@linkd/web run dev -- -p 8321
+   ```
+3. Before opening a PR into `master`:
+   - `npm test` passes (32/32 offline tests, zero secrets)
+   - `npm --workspace=@linkd/web run build` passes (zero errors, zero secrets)
+   - Zero em dashes in any added/changed file
+   - Zero `.env` files or secrets committed
+   - **Do NOT push directly to `master`.** Open a PR from `feat/ui-redesign` -> `master`
+   - Attach **Light mode**, **Dark mode**, and **390px Mobile** screenshots for the redesigned pages so Mateo can review the Vercel Preview URL before merging.
