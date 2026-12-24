@@ -576,6 +576,103 @@ export async function getClassicWalletStatus(address: string): Promise<ClassicWa
   }
 }
 
+const HORIZON_RESULT_CODE_MESSAGES: Record<string, string> = {
+  op_low_reserve:
+    "Not enough XLM to cover the account reserve. Fund more testnet XLM and try again.",
+  op_underfunded: "Insufficient balance to send this payment.",
+  op_no_trust: "The recipient account does not have a trustline for this asset.",
+  op_no_destination: "The recipient account does not exist on Stellar yet.",
+  tx_bad_auth:
+    "Transaction signature was rejected. Check that your wallet is on the right network and account.",
+  tx_bad_seq: "Transaction sequence mismatch. Wait a moment and try again.",
+  tx_insufficient_balance: "Not enough XLM to pay the network fee.",
+  tx_too_late: "The transaction expired before it could be submitted. Try again.",
+};
+
+const TESTNET_UNSUPPORTED_WALLET_MSG =
+  "This wallet does not support signing on Stellar Testnet. Use Albedo (works in any browser with no extension), Varial (Freighter), xBull, or Email checkout instead.";
+
+/**
+ * Unwrap Horizon HTTP errors (extras.result_codes), Stellar Wallets Kit
+ * plain-object IKitError values ({ code, message, ext }), Error instances,
+ * and strings into a readable message.
+ */
+export function formatStellarError(
+  err: unknown,
+  fallback = "Stellar request failed."
+): string {
+  if (typeof err === "string") {
+    return err.trim() || fallback;
+  }
+
+  if (err && typeof err === "object") {
+    const obj = err as {
+      code?: unknown;
+      message?: unknown;
+      ext?: unknown;
+      response?: {
+        data?: {
+          title?: unknown;
+          detail?: unknown;
+          extras?: {
+            result_codes?: {
+              transaction?: unknown;
+              operations?: unknown;
+            };
+          };
+        };
+      };
+    };
+
+    const data = obj.response?.data;
+    const resultCodes = data?.extras?.result_codes;
+    if (resultCodes) {
+      const txCode =
+        typeof resultCodes.transaction === "string" ? resultCodes.transaction : "";
+      const opCodes = Array.isArray(resultCodes.operations)
+        ? resultCodes.operations.filter(
+            (c): c is string => typeof c === "string" && c !== "op_success"
+          )
+        : [];
+      for (const code of [...opCodes, txCode]) {
+        if (code && HORIZON_RESULT_CODE_MESSAGES[code]) {
+          return HORIZON_RESULT_CODE_MESSAGES[code];
+        }
+      }
+      const codeSummary = [txCode, ...opCodes].filter(Boolean).join(", ");
+      const detail =
+        typeof data?.detail === "string" && data.detail.trim()
+          ? data.detail.trim()
+          : typeof data?.title === "string" && data.title.trim()
+            ? data.title.trim()
+            : "";
+      if (detail && codeSummary) return `${detail} (${codeSummary})`;
+      if (codeSummary) return `Transaction failed (${codeSummary}).`;
+      if (detail) return detail;
+    }
+
+    const msg = typeof obj.message === "string" ? obj.message.trim() : "";
+    const code = typeof obj.code === "number" ? obj.code : undefined;
+    if (code === -4 || /unknown network passphrase/i.test(msg)) {
+      return TESTNET_UNSUPPORTED_WALLET_MSG;
+    }
+    if (msg) {
+      const ext = typeof obj.ext === "string" && obj.ext.trim() ? obj.ext.trim() : "";
+      return ext && !msg.includes(ext) ? `${msg} (${ext})` : msg;
+    }
+  }
+
+  return fallback;
+}
+
+async function submitHorizonTx(tx: Parameters<typeof horizon.submitTransaction>[0]) {
+  try {
+    return await horizon.submitTransaction(tx);
+  } catch (err) {
+    throw new Error(formatStellarError(err, "Stellar transaction failed."));
+  }
+}
+
 /** Enable a Circle USDC trustline on a classic G... wallet via an external signer. */
 export async function addUsdcTrustlineWithExternalSigner(params: {
   payerAddress: string;
@@ -597,7 +694,7 @@ export async function addUsdcTrustlineWithExternalSigner(params: {
 
   const signedXdr = await params.signTransaction(tx.toXDR());
   const signedTx = TransactionBuilder.fromXDR(signedXdr, NETWORK_PASSPHRASE);
-  const res = await horizon.submitTransaction(signedTx);
+  const res = await submitHorizonTx(signedTx);
   return { hash: res.hash };
 }
 
@@ -670,7 +767,7 @@ export async function payWithExternalSigner(params: {
 
   const signedXdr = await params.signTransaction(tx.toXDR());
   const signedTx = TransactionBuilder.fromXDR(signedXdr, NETWORK_PASSPHRASE);
-  const res = await horizon.submitTransaction(signedTx);
+  const res = await submitHorizonTx(signedTx);
   return { hash: res.hash };
 }
 
@@ -717,7 +814,7 @@ async function buildAndSubmitHorizonWithPrivy(params: {
   const tx = builder.setTimeout(180).build();
   const signature = await params.signHash(txHashHex(tx));
   attachPrivySignature(tx as unknown as { signatures: unknown[] }, params.address, signature);
-  const res = await horizon.submitTransaction(tx);
+  const res = await submitHorizonTx(tx);
   return { hash: res.hash };
 }
 
@@ -964,7 +1061,7 @@ export async function payWithDemoSecret(params: {
     .setTimeout(120)
     .build();
   tx.sign(keypair);
-  return horizon.submitTransaction(tx);
+  return submitHorizonTx(tx);
 }
 
 /* ------------------------------------------------------------------ */

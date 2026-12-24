@@ -1,7 +1,7 @@
 "use client";
 
 import type { LinkParams } from "@/lib/linkd";
-import { TESTNET_USDC_ISSUER, isContractAddress } from "@/lib/linkd";
+import { TESTNET_USDC_ISSUER, formatStellarError, isContractAddress } from "@/lib/linkd";
 
 export interface ConnectedBrowserWallet {
   address: string;
@@ -33,9 +33,13 @@ async function ensureKitInitialized(): Promise<{
 
   if (!kitInitialized) {
     const utils = await import("@creit.tech/stellar-wallets-kit/modules/utils");
+    // @metamask/connect-stellar currently supports stellar:pubnet only.
+    const modules = utils.defaultModules({
+      filterBy: (m) => isPubnet() || m.productId !== "metamask",
+    });
     mod.StellarWalletsKit.init({
       network,
-      modules: utils.defaultModules(),
+      modules,
     });
     kitInitialized = true;
   }
@@ -53,7 +57,13 @@ async function ensureKitInitialized(): Promise<{
  */
 export async function connectBrowserWallet(): Promise<ConnectedBrowserWallet> {
   const { kit } = await ensureKitInitialized();
-  const { address } = await kit.authModal();
+  let address = "";
+  try {
+    const res = await kit.authModal();
+    address = res.address;
+  } catch (err) {
+    throw new Error(formatStellarError(err, "Could not connect browser wallet."));
+  }
   if (!address) {
     throw new Error("No account was returned by the selected wallet.");
   }
@@ -88,10 +98,16 @@ export async function signWithBrowserWallet(
   address: string
 ): Promise<string> {
   const { kit, networkPassphrase } = await ensureKitInitialized();
-  const { signedTxXdr } = await kit.signTransaction(unsignedXdr, {
-    networkPassphrase,
-    address,
-  });
+  let signedTxXdr = "";
+  try {
+    const res = await kit.signTransaction(unsignedXdr, {
+      networkPassphrase,
+      address,
+    });
+    signedTxXdr = res.signedTxXdr;
+  } catch (err) {
+    throw new Error(formatStellarError(err, "Wallet failed to sign the transaction."));
+  }
   if (!signedTxXdr) {
     throw new Error("The wallet did not return a signed transaction.");
   }

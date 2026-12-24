@@ -7,6 +7,7 @@ import {
   deriveLinkStatusFromChain,
   explorerAddressUrl,
   explorerTxUrl,
+  formatStellarError,
   getAccountBalances,
   getClassicWalletStatus,
   isContractAddress,
@@ -237,7 +238,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
         setCustomAmount(formatTokenAmount(d.remainingStroops));
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(formatStellarError(e, "Could not check link status."));
     } finally {
       setLoading(false);
     }
@@ -338,7 +339,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
       setExtWallet(connected);
       await refreshExtWalletStatus(connected.address);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not connect browser wallet.");
+      setError(formatStellarError(e, "Could not connect browser wallet."));
     } finally {
       setConnectingWallet(false);
     }
@@ -364,7 +365,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
       }
       await refreshExtWalletStatus(extWallet.address);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not fund testnet XLM.");
+      setError(formatStellarError(e, "Could not fund testnet XLM."));
     } finally {
       setPreparingWallet(false);
     }
@@ -381,7 +382,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
       });
       await refreshExtWalletStatus(extWallet.address);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not enable USDC trustline.");
+      setError(formatStellarError(e, "Could not enable USDC trustline."));
     } finally {
       setPreparingWallet(false);
     }
@@ -431,7 +432,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
       await refresh(link, true);
       await refreshPayerBalance();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(formatStellarError(e, "Could not send payment."));
     } finally {
       setPaying(false);
     }
@@ -460,7 +461,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
       await refresh(link, true);
       await refreshExtWalletStatus(extWallet.address);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(formatStellarError(e, "Could not send payment with browser wallet."));
     } finally {
       setPaying(false);
     }
@@ -484,7 +485,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
       setCustomAmountTouched(false);
       await refresh(link, true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(formatStellarError(e, "Could not submit testnet payment."));
     } finally {
       setPaying(false);
     }
@@ -897,8 +898,9 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
               {!extWallet ? (
                 <>
                   <p className="xs muted" style={{ margin: 0, lineHeight: 1.55 }}>
-                    Connect Freighter, xBull, Albedo, LOBSTR, Rabet, Hana, Klever, MetaMask, or
-                    any Stellar browser or web wallet.
+                    {isTestnet
+                      ? "Connect Albedo (works in any browser, no extension needed), Varial (Freighter), xBull, LOBSTR, Rabet, Hana, or Klever on Stellar Testnet. MetaMask Stellar currently supports Mainnet only."
+                      : "Connect Varial (Freighter), xBull, Albedo, LOBSTR, Rabet, Hana, Klever, MetaMask, or any Stellar browser or web wallet."}
                   </p>
                   <button
                     type="button"
