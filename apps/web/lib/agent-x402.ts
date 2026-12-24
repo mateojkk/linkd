@@ -227,6 +227,20 @@ export interface X402PaymentResult {
   responseBody: unknown;
 }
 
+function describeSimulationError(sim: unknown): string | null {
+  if (!sim || !rpc.Api.isSimulationError(sim as rpc.Api.SimulateTransactionResponse)) {
+    return null;
+  }
+  const errText = (sim as rpc.Api.SimulateTransactionErrorResponse).error || "";
+  if (errText.includes("Error(Contract, #10)")) {
+    return "Agent wallet does not have enough USDC for this link. Click Add 25 USDC and try again.";
+  }
+  if (errText.includes("Error(Contract, #13)")) {
+    return "USDC is not enabled on the agent or recipient wallet yet.";
+  }
+  return formatStellarError(errText, "Stellar simulation failed.");
+}
+
 /**
  * Execute a real end-to-end x402 v2 payment from the browser against the
  * unified `/pay/<id>` endpoint.
@@ -255,8 +269,8 @@ export async function payLinkViaX402(params: {
 
   // Step 1: Request protected resource without payment header -> expect HTTP 402.
   params.onStep?.({
-    label: "1. Request resource",
-    detail: `GET ${targetUrl} (Accept: application/json)`,
+    label: "1. Read payment link",
+    detail: `Checking ${targetUrl}...`,
     status: "pending",
   });
   const firstRes = await fetch(targetUrl, {
@@ -270,7 +284,7 @@ export async function payLinkViaX402(params: {
     const msg =
       (body as { error?: string })?.error ||
       `Expected HTTP 402 challenge, received HTTP ${firstRes.status}.`;
-    params.onStep?.({ label: "1. Request resource", detail: msg, status: "error" });
+    params.onStep?.({ label: "1. Read payment link", detail: msg, status: "error" });
     throw new Error(msg);
   }
 
@@ -307,15 +321,15 @@ export async function payLinkViaX402(params: {
 
   const amountStroops = BigInt(accepted.amount);
   params.onStep?.({
-    label: "1. HTTP 402 challenge",
-    detail: `Price ${formatTokenAmount(amountStroops)} USDC to ${accepted.payTo.slice(0, 6)}...${accepted.payTo.slice(-6)}`,
+    label: "1. Read payment link",
+    detail: `Price ${formatTokenAmount(amountStroops)} USDC to ${accepted.payTo.slice(0, 6)}...${accepted.payTo.slice(-6)} (HTTP 402)`,
     status: "ok",
   });
 
   // Step 2: Build Soroban SAC transfer & sign ONLY the authorization entry.
   params.onStep?.({
-    label: "2. Sign auth entry",
-    detail: "Simulating SEP-41 transfer and signing SorobanAuthorizationEntry (gasless)...",
+    label: "2. Sign USDC payment",
+    detail: "Agent signing USDC transfer (no gas needed)...",
     status: "pending",
   });
 
@@ -335,6 +349,12 @@ export async function payLinkViaX402(params: {
     rpcUrl: RPC_URL,
     parseResultXdr: (r) => r,
   });
+
+  const initialSimErr = describeSimulationError(assembled.simulation);
+  if (initialSimErr) {
+    params.onStep?.({ label: "2. Sign USDC payment", detail: initialSimErr, status: "error" });
+    throw new Error(initialSimErr);
+  }
 
   const missing = assembled.needsNonInvokerSigningBy();
   if (!missing.includes(agentAddress)) {
@@ -357,6 +377,12 @@ export async function payLinkViaX402(params: {
   });
 
   await assembled.simulate();
+  const postSignSimErr = describeSimulationError(assembled.simulation);
+  if (postSignSimErr) {
+    params.onStep?.({ label: "2. Sign USDC payment", detail: postSignSimErr, status: "error" });
+    throw new Error(postSignSimErr);
+  }
+
   const stillMissing = assembled.needsNonInvokerSigningBy();
   if (stillMissing.length > 0) {
     throw new Error(`Unexpected extra signers required: ${stillMissing.join(", ")}`);
@@ -378,15 +404,15 @@ export async function payLinkViaX402(params: {
   }
 
   params.onStep?.({
-    label: "2. Sign auth entry",
-    detail: `Signed (valid until ledger ${maxLedger}). Zero gas paid by agent.`,
+    label: "2. Sign USDC payment",
+    detail: "Signed by agent wallet.",
     status: "ok",
   });
 
   // Step 3: Retry request with PAYMENT-SIGNATURE header -> OpenZeppelin settles on-chain.
   params.onStep?.({
-    label: "3. Settle via facilitator",
-    detail: "Submitting PAYMENT-SIGNATURE to OpenZeppelin x402 facilitator...",
+    label: "3. Settle on Stellar",
+    detail: "Sending signed payment on Stellar...",
     status: "pending",
   });
 
@@ -406,7 +432,7 @@ export async function payLinkViaX402(params: {
       (responseBody as { errorReason?: string })?.errorReason ||
       `Settlement failed with HTTP ${paidRes.status}.`;
     params.onStep?.({
-      label: "3. Settle via facilitator",
+      label: "3. Settle on Stellar",
       detail: errText,
       status: "error",
     });
@@ -428,10 +454,8 @@ export async function payLinkViaX402(params: {
   }
 
   params.onStep?.({
-    label: "3. Settled on Stellar",
-    detail: txHash
-      ? `Confirmed tx ${txHash.slice(0, 12)}... (HTTP 200 unlocked)`
-      : "HTTP 200 resource unlocked.",
+    label: "3. Settle on Stellar",
+    detail: txHash ? `Paid! Tx ${txHash.slice(0, 12)}...` : "Paid!",
     status: "ok",
   });
 
@@ -468,6 +492,11 @@ export async function payLinkViaDelegatedAllowance(params: {
   const amountStroops = parseTokenAmount(params.amount.trim());
   if (amountStroops <= 0n) {
     throw new Error("Amount must be greater than zero.");
+  }
+  if (params.link.recipient === params.payerAddress) {
+    throw new Error(
+      "You are the recipient of this link. Paste a link belonging to another recipient to pay from your spending limit."
+    );
   }
 
   const tokenContract = resolveLinkTokenContract({

@@ -82,32 +82,32 @@ curl "${webOrigin}/llms.txt"`;
       <div className="metrics-strip" style={{ marginBottom: 20 }}>
         <div className="card" style={{ padding: 20 }}>
           <div className="eyebrow-mono" style={{ marginBottom: 8 }}>
-            Rail 1 · Direct x402
+            Same link
           </div>
-          <div style={{ fontWeight: 500, marginBottom: 4 }}>Gasless HTTP 402 payments</div>
+          <div style={{ fontWeight: 500, marginBottom: 4 }}>Humans and agents use one URL</div>
           <p className="small muted" style={{ margin: 0 }}>
-            An agent with its own USDC wallet hits your <span className="mono">/pay/&lt;id&gt;</span>{" "}
-            URL, signs only a Soroban auth entry, and OpenZeppelin sponsors gas and settles.
+            Create any payment link in Links and copy it. Humans open it in a browser; AI agents
+            fetch that exact same URL and pay automatically.
           </p>
         </div>
         <div className="card" style={{ padding: 20 }}>
           <div className="eyebrow-mono" style={{ marginBottom: 8 }}>
-            Rail 2 · Delegated Allowance
+            Live test
           </div>
-          <div style={{ fontWeight: 500, marginBottom: 4 }}>Zero-USDC agent wallet</div>
+          <div style={{ fontWeight: 500, marginBottom: 4 }}>Paste a link, watch it get paid</div>
           <p className="small muted" style={{ margin: 0 }}>
-            Your agent holds zero USDC. It draws directly from your wallet inside on-chain total
-            cap, per-tx cap, expiry, recipient filter, and single-use limits.
+            Create a funded test agent below, paste any payment link, and see the USDC land in your
+            account in seconds.
           </p>
         </div>
         <div className="card" style={{ padding: 20 }}>
           <div className="eyebrow-mono" style={{ marginBottom: 8 }}>
-            One URL · Zero custody
+            Optional limits
           </div>
-          <div style={{ fontWeight: 500, marginBottom: 4 }}>Chain is the only truth</div>
+          <div style={{ fontWeight: 500, marginBottom: 4 }}>Let an agent spend from your wallet</div>
           <p className="small muted" style={{ margin: 0 }}>
-            Same link works for humans in a browser and AI agents over HTTP. Every settlement
-            verifies straight from Stellar Horizon and Soroban.
+            Want an agent to pay using your balance without holding funds itself? Set a spending cap
+            and expiry on-chain.
           </p>
         </div>
       </div>
@@ -126,9 +126,9 @@ curl "${webOrigin}/llms.txt"`;
           <section className="card">
             <div className="panel-head" style={{ marginBottom: 14 }}>
               <div>
-                <h2 className="panel-title">External Agent Integration Kit</h2>
+                <h2 className="panel-title">Connect your own AI agent</h2>
                 <p className="panel-sub">
-                  Drop-in code for any AI agent, script, or MCP server using your unified Linkd URL.
+                  Drop-in code so any AI agent, script, or MCP tool can pay your Linkd links.
                 </p>
               </div>
               <button type="button" className="secondary xs-btn" onClick={() => void copySnippet()}>

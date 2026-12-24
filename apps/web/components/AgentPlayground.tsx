@@ -51,6 +51,7 @@ export default function AgentPlayground({
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [resultTx, setResultTx] = useState("");
+  const [resultPaymentId, setResultPaymentId] = useState("");
   const [resultNote, setResultNote] = useState("");
 
   const refreshAgentBalances = useCallback(async (address: string) => {
@@ -95,6 +96,7 @@ export default function AgentPlayground({
     setBusy("create");
     setError("");
     setResultTx("");
+    setResultPaymentId("");
     setResultNote("");
     setSteps([]);
     try {
@@ -132,13 +134,14 @@ export default function AgentPlayground({
     setAgentXlm("0");
     setSteps([]);
     setResultTx("");
+    setResultPaymentId("");
     setResultNote("");
     setError("");
   }
 
   async function handleRunPayment() {
     if (!agentWallet) {
-      setError("Create a testnet agent wallet first.");
+      setError("Create a test agent wallet first.");
       return;
     }
     const paymentId = parseLinkIdFromInput(selectedInput);
@@ -150,6 +153,7 @@ export default function AgentPlayground({
     setBusy("pay");
     setError("");
     setResultTx("");
+    setResultPaymentId("");
     setResultNote("");
     setSteps([]);
 
@@ -161,15 +165,16 @@ export default function AgentPlayground({
           onStep: pushStep,
         });
         setResultTx(res.txHash);
+        setResultPaymentId(paymentId);
         setResultNote(
-          `Paid ${formatTokenAmount(res.amountStroops)} USDC via x402 HTTP 402 (zero gas paid by agent).`
+          `Paid ${formatTokenAmount(res.amountStroops)} USDC automatically. No gas paid by the agent.`
         );
         await refreshAgentBalances(agentWallet.address);
         return;
       }
 
       if (!payerAddress) {
-        throw new Error("Sign in with your Linkd email account to test delegated allowance.");
+        throw new Error("Sign in with your Linkd email account to pay from your spending limit.");
       }
 
       const localMatch = links.find((l) => l.paymentId === paymentId);
@@ -211,8 +216,9 @@ export default function AgentPlayground({
         onStep: pushStep,
       });
       setResultTx(res.txHash);
+      setResultPaymentId(paymentId);
       setResultNote(
-        `Paid ${formatTokenAmount(res.amountStroops)} ${linkParams.assetCode} from your delegated allowance.`
+        `Paid ${formatTokenAmount(res.amountStroops)} ${linkParams.assetCode} from your spending limit.`
       );
       await refreshAgentBalances(agentWallet.address);
       onDelegatedPaymentComplete?.();
@@ -228,10 +234,11 @@ export default function AgentPlayground({
       <div className="agent-card-head" style={{ marginBottom: 14 }}>
         <div>
           <h2 className="panel-title" style={{ color: "#ffffff" }}>
-            Live AI Agent Playground
+            Test an AI agent paying a link
           </h2>
           <p className="xs" style={{ color: "rgba(255,255,255,0.62)", margin: "2px 0 0" }}>
-            Run a real end-to-end x402 v2 or delegated allowance payment on Stellar testnet.
+            Paste the exact same link you share with humans. The agent reads the price and pays it
+            automatically.
           </p>
         </div>
       </div>
@@ -251,12 +258,11 @@ export default function AgentPlayground({
         {!agentWallet ? (
           <>
             <div style={{ fontSize: 13.5, fontWeight: 500, color: "#fff" }}>
-              Testnet Agent Wallet
+              Test AI agent wallet
             </div>
             <p className="xs" style={{ color: "rgba(255,255,255,0.66)", margin: 0, lineHeight: 1.5 }}>
-              Spins up a real Ed25519 Stellar testnet wallet in this browser, activates XLM via
-              Friendbot, enables Circle USDC, and funds 25 test USDC so you can watch an AI agent
-              pay your own links live.
+              Creates a real Stellar testnet wallet in your browser with 25 test USDC so you can
+              watch an agent pay your links live.
             </p>
             <button
               type="button"
@@ -265,7 +271,7 @@ export default function AgentPlayground({
               onClick={() => void handleCreateAgent()}
               disabled={busy !== ""}
             >
-              {busy === "create" ? "Creating agent wallet..." : "Create & fund agent wallet"}
+              {busy === "create" ? "Creating agent wallet..." : "Create & fund test agent"}
             </button>
           </>
         ) : (
@@ -281,7 +287,7 @@ export default function AgentPlayground({
             >
               <div>
                 <div className="xs" style={{ color: "rgba(255,255,255,0.56)" }}>
-                  Simulated AI Agent Wallet (real testnet keypair)
+                  Test AI agent wallet (Stellar testnet)
                 </div>
                 <a
                   href={explorerAddressUrl(agentWallet.address)}
@@ -338,8 +344,8 @@ export default function AgentPlayground({
       {/* Rail switcher */}
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <div className="field">
-          <label style={{ color: "rgba(255,255,255,0.72)" }}>Payment rail</label>
-          <div className="segmented" role="tablist" aria-label="Agent payment rail">
+          <label style={{ color: "rgba(255,255,255,0.72)" }}>How the agent pays</label>
+          <div className="segmented" role="tablist" aria-label="How the agent pays">
             <button
               type="button"
               role="tab"
@@ -350,7 +356,7 @@ export default function AgentPlayground({
                 setError("");
               }}
             >
-              Direct x402 (HTTP 402)
+              Agent&apos;s own wallet (x402)
             </button>
             <button
               type="button"
@@ -362,13 +368,13 @@ export default function AgentPlayground({
                 setError("");
               }}
             >
-              Delegated Allowance
+              My spending limit
             </button>
           </div>
           <span className="xs" style={{ color: "rgba(255,255,255,0.56)" }}>
             {rail === "x402"
-              ? "Agent signs a Soroban auth entry only. OpenZeppelin sponsors gas and settles USDC directly."
-              : "Agent spends from your on-chain LinkdAgentAllowance cap. Agent needs $0 USDC."}
+              ? "The agent reads the link, sees the price automatically, and pays USDC directly. No gas needed."
+              : "The agent holds $0 USDC and spends from your balance inside the limit you set on the right."}
           </span>
         </div>
 
@@ -423,10 +429,10 @@ export default function AgentPlayground({
           disabled={!agentWallet || !selectedInput.trim() || busy !== ""}
         >
           {busy === "pay"
-            ? "Executing on Stellar..."
+            ? "Paying on Stellar..."
             : rail === "x402"
-              ? "Pay link as AI agent (x402)"
-              : "Pay link via delegated allowance"}
+              ? "Pay link as agent"
+              : "Pay from my spending limit"}
         </button>
       </div>
 
@@ -483,9 +489,23 @@ export default function AgentPlayground({
             background: "rgba(22,163,74,0.18)",
             color: "#bbf7d0",
             lineHeight: 1.5,
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 8,
+            alignItems: "center",
           }}
         >
-          {resultNote}{" "}
+          <span>{resultNote}</span>
+          {resultPaymentId && (
+            <a
+              href={`/pay/${resultPaymentId}`}
+              target="_blank"
+              rel="noreferrer"
+              style={{ color: "#8df08d", textDecoration: "underline" }}
+            >
+              Open paid link
+            </a>
+          )}
           {resultTx && (
             <a
               href={explorerTxUrl(resultTx)}
@@ -494,7 +514,7 @@ export default function AgentPlayground({
               className="mono"
               style={{ color: "#8df08d", textDecoration: "underline" }}
             >
-              Verify {resultTx.slice(0, 12)}...
+              View on Stellar Expert
             </a>
           )}
         </div>
