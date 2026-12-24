@@ -540,7 +540,141 @@ export async function fetchLinkPayments(
     }
   }
 
+  // 5. x402 agent settlement tx-hash hints (always re-verified live on-chain,
+  //    never trusting any stored boolean). Covers x402 settlements whose
+  //    OpenZeppelin facilitator envelope does not carry a classic MEMO_TEXT.
+  if (typeof window !== "undefined") {
+    try {
+      const metaRes = await fetch(`/api/links/${encodeURIComponent(link.paymentId)}`, {
+        signal: AbortSignal.timeout(5000),
+      });
+      if (metaRes.ok) {
+        const meta = (await metaRes.json().catch(() => null)) as {
+          agentSettlements?: Array<{ txHash?: unknown; createdAt?: unknown }>;
+        } | null;
+        const hints = Array.isArray(meta?.agentSettlements) ? meta.agentSettlements : [];
+        const resolvedIssuer =
+          link.assetIssuer || (link.assetCode === "USDC" ? TESTNET_USDC_ISSUER : "");
+        for (const h of hints) {
+          const txHash = typeof h?.txHash === "string" ? h.txHash.trim() : "";
+          if (!txHash || seenHashes.has(txHash)) continue;
+          const verified = await verifyX402SettlementOnChain(txHash, link);
+          if (!verified) continue;
+          seenHashes.add(txHash);
+          records.push({
+            memo: link.paymentId,
+            to: link.recipient,
+            assetCode: link.assetCode,
+            assetIssuer: resolvedIssuer,
+            amountStroops: verified.amountStroops,
+            txHash,
+            createdAt: verified.createdAt || Number(h.createdAt || 0),
+            successful: true,
+          });
+        }
+      }
+    } catch {
+      // Non-fatal: keep Horizon, SAC, and contract records.
+    }
+  }
+
   return records;
+}
+
+/**
+ * Verify an x402 settlement transaction hash directly against Stellar Horizon
+ * operations or Soroban SAC transfer events. Never trusts stored DB status.
+ */
+export async function verifyX402SettlementOnChain(
+  txHash: string,
+  link: ReturnType<typeof linkToCoreLink>
+): Promise<{ amountStroops: bigint; createdAt: number } | null> {
+  if (!txHash) return null;
+  try {
+    const txRes = await fetch(`${HORIZON_URL}/transactions/${encodeURIComponent(txHash)}`);
+    if (!txRes.ok) return null;
+    const tx = (await txRes.json()) as {
+      successful?: boolean;
+      ledger?: number;
+      created_at?: string;
+    };
+    if (!tx.successful) return null;
+    const createdAt = tx.created_at
+      ? Math.floor(new Date(tx.created_at).getTime() / 1000)
+      : 0;
+
+    // 1. Check classic Horizon operations first.
+    try {
+      const opsRes = await fetch(
+        `${HORIZON_URL}/transactions/${encodeURIComponent(txHash)}/operations?limit=100`
+      );
+      if (opsRes.ok) {
+        const opsJson = (await opsRes.json()) as {
+          _embedded?: { records?: Array<Record<string, unknown>> };
+        };
+        let total = 0n;
+        for (const op of opsJson._embedded?.records || []) {
+          const type = String(op.type || "");
+          if (
+            type !== "payment" &&
+            type !== "path_payment_strict_receive" &&
+            type !== "path_payment_strict_send"
+          ) {
+            continue;
+          }
+          if (op.to !== link.recipient) continue;
+          if (op.asset_code !== link.assetCode) continue;
+          if (link.assetIssuer && op.asset_issuer !== link.assetIssuer) continue;
+          total += parseTokenAmount(String(op.amount));
+        }
+        if (total > 0n) return { amountStroops: total, createdAt };
+      }
+    } catch {
+      // Fall through to Soroban SAC transfer event check.
+    }
+
+    // 2. Check Soroban SAC transfer event in that exact ledger.
+    const ledgerSeq = Number(tx.ledger);
+    if (Number.isSafeInteger(ledgerSeq) && ledgerSeq > 0) {
+      const tokenContract = resolveLinkTokenContract({
+        assetCode: link.assetCode,
+        assetIssuer: link.assetIssuer,
+      });
+      const transferTopic = xdr.ScVal.scvSymbol("transfer").toXDR("base64");
+      const toTopic = new Address(link.recipient).toScVal().toXDR("base64");
+      const evRes = await sorobanRpc.getEvents({
+        startLedger: ledgerSeq,
+        endLedger: ledgerSeq + 1,
+        filters: [
+          {
+            type: "contract",
+            contractIds: [tokenContract],
+            topics: [[transferTopic, "*", toTopic, "*"]],
+          },
+          {
+            type: "contract",
+            contractIds: [tokenContract],
+            topics: [[transferTopic, "*", toTopic]],
+          },
+        ],
+        limit: 100,
+      });
+      let total = 0n;
+      for (const ev of evRes.events || []) {
+        if (ev.txHash !== txHash) continue;
+        try {
+          const amt = extractTransferAmount(scValToNative(ev.value));
+          if (amt && amt > 0n) total += amt;
+        } catch {
+          // Skip undecodable events.
+        }
+      }
+      if (total > 0n) return { amountStroops: total, createdAt };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /** Read persistent LinkTotal from LinkdAgentAllowance v4 via Soroban simulation. */
@@ -992,6 +1126,166 @@ export async function addTrustlineWithPrivySigner(params: {
     signHash: params.signHash,
     buildOperation: (builder) =>
       builder.addOperation(Operation.changeTrust({ asset, limit: "1000000000" })),
+  });
+}
+
+const MIN_XLM_RESERVE_STROOPS = 15_000_000n; // 1.5 XLM safety floor (base reserve + USDC trustline + fees)
+const STELLAR_ADDRESS_RE = /^[GC][A-Z2-7]{55}$/;
+
+/**
+ * Non-custodial withdrawal / transfer from the signed-in Privy embedded
+ * Stellar wallet (G...) to any external Stellar account (G... or C...).
+ * Enforces exact 7-decimal integer stroops and Stellar reserve safety.
+ */
+export async function withdrawWithPrivySigner(params: {
+  fromAddress: string;
+  destination: string;
+  assetCode: "USDC" | "XLM";
+  amount: string;
+  memo?: string;
+  signHash: SignHashFn;
+}): Promise<{ hash: string }> {
+  const from = params.fromAddress.trim();
+  const dest = params.destination.trim();
+  if (!STELLAR_ADDRESS_RE.test(dest)) {
+    throw new Error("Enter a valid Stellar destination address (G... or C...).");
+  }
+  if (dest === from) {
+    throw new Error("Destination cannot be your own Linkd wallet address.");
+  }
+
+  let amountStroops: bigint;
+  try {
+    amountStroops = parseTokenAmount(params.amount.trim());
+  } catch {
+    throw new Error("Enter a valid amount with at most 7 decimal places.");
+  }
+  if (amountStroops <= 0n) {
+    throw new Error("Amount must be greater than zero.");
+  }
+  const formattedAmount = formatTokenAmount(amountStroops);
+
+  const memoText = (params.memo || "").trim();
+  if (memoText && new TextEncoder().encode(memoText).length > 28) {
+    throw new Error("Memo must be 28 bytes or fewer (Stellar MEMO_TEXT limit).");
+  }
+
+  const senderBalances = await getAccountBalances(from);
+  const senderUsdc = senderBalances.find(
+    (b) => b.code === "USDC" && b.issuer === TESTNET_USDC_ISSUER
+  );
+  const senderXlm = senderBalances.find((b) => b.code === "XLM");
+  const senderUsdcStroops = senderUsdc ? parseTokenAmount(senderUsdc.balance) : 0n;
+  const senderXlmStroops = senderXlm ? parseTokenAmount(senderXlm.balance) : 0n;
+
+  if (params.assetCode === "USDC") {
+    if (amountStroops > senderUsdcStroops) {
+      throw new Error(
+        `Insufficient USDC balance. Available: ${formatTokenAmount(senderUsdcStroops)} USDC.`
+      );
+    }
+
+    if (isContractAddress(dest)) {
+      const tokenContract = new Contract(TESTNET_USDC_CONTRACT);
+      return buildAndSubmitSorobanWithPrivy({
+        address: from,
+        memoText: memoText || undefined,
+        signHash: params.signHash,
+        operation: tokenContract.call(
+          "transfer",
+          new Address(from).toScVal(),
+          new Address(dest).toScVal(),
+          nativeToScVal(amountStroops, { type: "i128" })
+        ),
+      });
+    }
+
+    const destStatus = await getClassicWalletStatus(dest);
+    if (!destStatus.funded) {
+      throw new Error(
+        "The destination G... account is not activated on Stellar yet. Fund it with XLM first, or withdraw XLM (at least 1 XLM) to activate it."
+      );
+    }
+    if (!destStatus.hasUsdcTrustline) {
+      throw new Error(
+        "The destination wallet has not enabled Circle USDC yet. Open that wallet and add a USDC trustline before withdrawing."
+      );
+    }
+
+    return buildAndSubmitHorizonWithPrivy({
+      address: from,
+      memoText: memoText || undefined,
+      signHash: params.signHash,
+      buildOperation: (builder) =>
+        builder.addOperation(
+          Operation.payment({
+            destination: dest,
+            asset: new Asset("USDC", TESTNET_USDC_ISSUER),
+            amount: formattedAmount,
+          })
+        ),
+    });
+  }
+
+  // Native XLM withdrawal with reserve safety guard.
+  const maxSendableXlm =
+    senderXlmStroops > MIN_XLM_RESERVE_STROOPS
+      ? senderXlmStroops - MIN_XLM_RESERVE_STROOPS
+      : 0n;
+  if (amountStroops > maxSendableXlm) {
+    throw new Error(
+      `Reserve guard: leave at least 1.5 XLM for account reserve and fees. Max withdrawable: ${formatTokenAmount(maxSendableXlm)} XLM.`
+    );
+  }
+
+  if (isContractAddress(dest)) {
+    const nativeContract = new Contract(TESTNET_NATIVE_CONTRACT);
+    return buildAndSubmitSorobanWithPrivy({
+      address: from,
+      memoText: memoText || undefined,
+      signHash: params.signHash,
+      operation: nativeContract.call(
+        "transfer",
+        new Address(from).toScVal(),
+        new Address(dest).toScVal(),
+        nativeToScVal(amountStroops, { type: "i128" })
+      ),
+    });
+  }
+
+  const destStatus = await getClassicWalletStatus(dest);
+  if (!destStatus.funded) {
+    if (amountStroops < 10_000_000n) {
+      throw new Error(
+        "The destination G... account is not activated yet. Send at least 1 XLM to activate it."
+      );
+    }
+    return buildAndSubmitHorizonWithPrivy({
+      address: from,
+      memoText: memoText || undefined,
+      signHash: params.signHash,
+      buildOperation: (builder) =>
+        builder.addOperation(
+          Operation.createAccount({
+            destination: dest,
+            startingBalance: formattedAmount,
+          })
+        ),
+    });
+  }
+
+  return buildAndSubmitHorizonWithPrivy({
+    address: from,
+    memoText: memoText || undefined,
+    signHash: params.signHash,
+    buildOperation: (builder) =>
+      builder.addOperation(
+        Operation.payment({
+          destination: dest,
+          asset: Asset.native(),
+          amount: formattedAmount,
+        })
+      ),
   });
 }
 

@@ -2,85 +2,65 @@
 
 import { useState } from "react";
 import AgentAllowancePanel from "@/components/AgentAllowancePanel";
+import AgentPlayground from "@/components/AgentPlayground";
 import { useWalletAccount } from "@/lib/use-wallet";
-import {
-  getConfiguredAgentApiUrl,
-  probeAgentEndpoint,
-  registerAgentLink,
-  type AgentLinkRegistration,
-  type AgentProbeResult,
-} from "@/lib/agent-api";
+import { getConfiguredAgentApiUrl } from "@/lib/agent-api";
 
-const AGENT_AMOUNT_PRESETS = ["0.01", "0.10", "1", "5"];
+type SnippetTab = "ts" | "mcp" | "curl";
 
 export default function AgentsPage() {
   const { session, walletAddress } = useWalletAccount({
     loadActivity: false,
   });
 
-  const [apiUrl, setApiUrl] = useState(
-    () => getConfiguredAgentApiUrl() || "http://localhost:3001"
-  );
-  const [price, setPrice] = useState("0.01");
-  const [description, setDescription] = useState("Agent service");
+  const [snippetTab, setSnippetTab] = useState<SnippetTab>("ts");
+  const [selectedLinkId, setSelectedLinkId] = useState("ld_your_payment_id");
+  const [prefillAgent, setPrefillAgent] = useState("");
+  const [allowanceRefreshKey, setAllowanceRefreshKey] = useState(0);
   const [copied, setCopied] = useState(false);
-  const [busy, setBusy] = useState("");
-  const [registered, setRegistered] = useState<AgentLinkRegistration | null>(null);
-  const [probe, setProbe] = useState<AgentProbeResult | null>(null);
-  const [apiError, setApiError] = useState("");
 
-  const cleanApi = apiUrl.trim().replace(/\/+$/, "") || "http://localhost:3001";
+  const webOrigin =
+    typeof window !== "undefined" ? window.location.origin : "https://trylinkd.vercel.app";
+  const apiUrl = getConfiguredAgentApiUrl() || "https://trylinkd-x402.vercel.app";
+  const linkUrl = `${webOrigin}/pay/${selectedLinkId || "ld_your_payment_id"}`;
 
-  const agentSnippet = walletAddress
-    ? `# 1. Register an x402 payment link for your Linkd account:
-curl -X POST ${cleanApi}/links \\
-  -H 'Content-Type: application/json' \\
-  -d '{"recipient":"${walletAddress}","amount":"${price || "0.01"}","description":"${(description || "Agent service").replace(/"/g, '\\"')}"}'
+  const tsSnippet = `import { wrapFetchWithPaymentFromConfig } from "@x402/fetch";
+import { createEd25519Signer } from "@x402/stellar";
+import { ExactStellarScheme } from "@x402/stellar/exact/client";
 
-# 2. Any AI agent fetches the returned agentResourceUrl:
-#    HTTP 402 -> agent pays USDC on Stellar -> resource unlocked`
-    : `# Sign in with email to generate your live x402 endpoint snippet.`;
+const signer = createEd25519Signer(process.env.AGENT_STELLAR_SECRET!, "stellar:testnet");
+const payFetch = wrapFetchWithPaymentFromConfig(fetch, {
+  schemes: [{ network: "stellar:testnet", client: new ExactStellarScheme(signer) }],
+});
+
+// One URL works for humans and AI agents:
+const res = await payFetch("${linkUrl}", {
+  headers: { Accept: "application/json" },
+});
+console.log(await res.json()); // HTTP 200 after on-chain USDC settlement`;
+
+  const mcpSnippet = `// Add this tool to any MCP server so Claude / Cursor / agents can pay Linkd URLs
+server.tool("pay_linkd", { url: z.string().url() }, async ({ url }) => {
+  const res = await payFetch(url, {
+    headers: { Accept: "application/json" },
+  });
+  return { content: [{ type: "text", text: JSON.stringify(await res.json()) }] };
+});`;
+
+  const curlSnippet = `# Probe the unified Linkd URL as an AI agent (returns HTTP 402 + PAYMENT-REQUIRED):
+curl -i -H "Accept: application/json" "${linkUrl}"
+
+# Machine-readable discovery:
+curl "${webOrigin}/.well-known/x402.json"
+curl "${webOrigin}/llms.txt"`;
+
+  const activeSnippet =
+    snippetTab === "ts" ? tsSnippet : snippetTab === "mcp" ? mcpSnippet : curlSnippet;
 
   async function copySnippet() {
-    await navigator.clipboard.writeText(agentSnippet);
+    await navigator.clipboard.writeText(activeSnippet);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
-  }
-
-  async function handleRegisterLive() {
-    if (!walletAddress) return;
-    setBusy("register");
-    setApiError("");
-    setProbe(null);
-    const reg = await registerAgentLink(cleanApi, {
-      recipient: walletAddress,
-      amount: price.trim() || "0.01",
-      description: description.trim() || "Agent service",
-      singleUse: true,
-    });
-    if (!reg) {
-      setApiError(
-        `Could not reach ${cleanApi}. Start apps/api-x402 locally (npm start) or point to a running x402 server.`
-      );
-      setRegistered(null);
-    } else {
-      setRegistered(reg);
-    }
-    setBusy("");
-  }
-
-  async function handleProbe402() {
-    if (!registered) return;
-    setBusy("probe");
-    setApiError("");
-    try {
-      const res = await probeAgentEndpoint(registered.agentResourceUrl);
-      setProbe(res);
-    } catch (err) {
-      setApiError(err instanceof Error ? err.message : "Probe failed");
-    } finally {
-      setBusy("");
-    }
   }
 
   if (!session.ready || !session.authenticated) {
@@ -99,130 +79,135 @@ curl -X POST ${cleanApi}/links \\
 
   return (
     <div className="app-wrap">
+      <div className="metrics-strip" style={{ marginBottom: 20 }}>
+        <div className="card" style={{ padding: 20 }}>
+          <div className="eyebrow-mono" style={{ marginBottom: 8 }}>
+            Rail 1 · Direct x402
+          </div>
+          <div style={{ fontWeight: 500, marginBottom: 4 }}>Gasless HTTP 402 payments</div>
+          <p className="small muted" style={{ margin: 0 }}>
+            An agent with its own USDC wallet hits your <span className="mono">/pay/&lt;id&gt;</span>{" "}
+            URL, signs only a Soroban auth entry, and OpenZeppelin sponsors gas and settles.
+          </p>
+        </div>
+        <div className="card" style={{ padding: 20 }}>
+          <div className="eyebrow-mono" style={{ marginBottom: 8 }}>
+            Rail 2 · Delegated Allowance
+          </div>
+          <div style={{ fontWeight: 500, marginBottom: 4 }}>Zero-USDC agent wallet</div>
+          <p className="small muted" style={{ margin: 0 }}>
+            Your agent holds zero USDC. It draws directly from your wallet inside on-chain total
+            cap, per-tx cap, expiry, recipient filter, and single-use limits.
+          </p>
+        </div>
+        <div className="card" style={{ padding: 20 }}>
+          <div className="eyebrow-mono" style={{ marginBottom: 8 }}>
+            One URL · Zero custody
+          </div>
+          <div style={{ fontWeight: 500, marginBottom: 4 }}>Chain is the only truth</div>
+          <p className="small muted" style={{ margin: 0 }}>
+            Same link works for humans in a browser and AI agents over HTTP. Every settlement
+            verifies straight from Stellar Horizon and Soroban.
+          </p>
+        </div>
+      </div>
+
       <div className="workspace-grid">
         <div className="workspace-col">
-          <section className="agent-card">
-            <div className="agent-card-head">
+          <AgentPlayground
+            payerAddress={walletAddress}
+            onUseAgentForAllowance={(addr) => setPrefillAgent(addr)}
+            onDelegatedPaymentComplete={() => setAllowanceRefreshKey((k) => k + 1)}
+            onLinkSelected={(id) => {
+              if (id) setSelectedLinkId(id);
+            }}
+          />
+
+          <section className="card">
+            <div className="panel-head" style={{ marginBottom: 14 }}>
               <div>
-                <h2 className="panel-title" style={{ color: "#ffffff" }}>
-                  x402 endpoint snippet
-                </h2>
-                <p className="xs" style={{ color: "rgba(255,255,255,0.58)", margin: "2px 0 0" }}>
-                  Powered by @x402/stellar on Stellar testnet
+                <h2 className="panel-title">External Agent Integration Kit</h2>
+                <p className="panel-sub">
+                  Drop-in code for any AI agent, script, or MCP server using your unified Linkd URL.
                 </p>
               </div>
+              <button type="button" className="secondary xs-btn" onClick={() => void copySnippet()}>
+                {copied ? "Copied" : "Copy code"}
+              </button>
             </div>
 
-            <pre className="code">{agentSnippet}</pre>
+            <div className="segmented" role="tablist" aria-label="Integration snippet">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={snippetTab === "ts"}
+                className={`segmented-btn${snippetTab === "ts" ? " active" : ""}`}
+                onClick={() => setSnippetTab("ts")}
+              >
+                x402 TypeScript
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={snippetTab === "mcp"}
+                className={`segmented-btn${snippetTab === "mcp" ? " active" : ""}`}
+                onClick={() => setSnippetTab("mcp")}
+              >
+                MCP Tool
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={snippetTab === "curl"}
+                className={`segmented-btn${snippetTab === "curl" ? " active" : ""}`}
+                onClick={() => setSnippetTab("curl")}
+              >
+                HTTP 402 curl
+              </button>
+            </div>
 
-            <div className="row" style={{ marginTop: 16, gap: 8 }}>
-              <button
-                type="button"
-                className="accent small-btn"
-                onClick={() => void copySnippet()}
-                disabled={!walletAddress}
-              >
-                {copied ? "Copied snippet" : "Copy curl snippet"}
-              </button>
-              <button
-                type="button"
-                className="on-dark small-btn"
-                onClick={() => void handleRegisterLive()}
-                disabled={!walletAddress || busy !== ""}
-              >
-                {busy === "register" ? "Registering..." : "Register live endpoint"}
-              </button>
+            <pre className="code" style={{ marginTop: 12 }}>
+              {activeSnippet}
+            </pre>
+
+            <div className="row" style={{ marginTop: 12, gap: 12, flexWrap: "wrap" }}>
               <a
-                className="btn on-dark small-btn"
+                href="/llms.txt"
+                target="_blank"
+                rel="noreferrer"
+                className="xs"
+                style={{ textDecoration: "underline" }}
+              >
+                /llms.txt
+              </a>
+              <a
+                href="/.well-known/x402.json"
+                target="_blank"
+                rel="noreferrer"
+                className="xs"
+                style={{ textDecoration: "underline" }}
+              >
+                /.well-known/x402.json
+              </a>
+              <a
                 href="https://github.com/mateojkk/linkd/tree/master/apps/api-x402"
                 target="_blank"
                 rel="noreferrer"
+                className="xs"
+                style={{ textDecoration: "underline" }}
               >
-                API docs
+                x402 API docs
               </a>
             </div>
-
-            {apiError && (
-              <p className="xs" style={{ color: "#fca5a5", margin: "12px 0 0" }}>
-                {apiError}
-              </p>
-            )}
-
-            {registered && (
-              <div
-                style={{
-                  marginTop: 16,
-                  padding: 14,
-                  borderRadius: 12,
-                  background: "rgba(255,255,255,0.05)",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 10,
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <span className="xs" style={{ color: "#8df08d" }}>
-                    Registered endpoint ({registered.paymentId})
-                  </span>
-                  <button
-                    type="button"
-                    className="on-dark xs-btn"
-                    onClick={() => void handleProbe402()}
-                    disabled={busy !== ""}
-                  >
-                    {busy === "probe" ? "Probing..." : "Test HTTP 402"}
-                  </button>
-                </div>
-                <div className="mono xs" style={{ color: "rgba(255,255,255,0.86)", wordBreak: "break-all" }}>
-                  {registered.agentResourceUrl}
-                </div>
-                {probe && (
-                  <pre className="code" style={{ fontSize: 11.5 }}>
-                    {`HTTP ${probe.status} ${probe.statusText}\n${JSON.stringify(probe.body, null, 2)}`}
-                  </pre>
-                )}
-              </div>
-            )}
           </section>
-
-          <div className="metrics-strip">
-            <div className="card" style={{ padding: 20 }}>
-              <div className="eyebrow-mono" style={{ marginBottom: 8 }}>
-                01 Discover
-              </div>
-              <div style={{ fontWeight: 500, marginBottom: 4 }}>HTTP 402 price</div>
-              <p className="small muted" style={{ margin: 0 }}>
-                Agent requests your link endpoint and receives exact USDC price and destination.
-              </p>
-            </div>
-            <div className="card" style={{ padding: 20 }}>
-              <div className="eyebrow-mono" style={{ marginBottom: 8 }}>
-                02 Authorize
-              </div>
-              <div style={{ fontWeight: 500, marginBottom: 4 }}>Capped or direct spend</div>
-              <p className="small muted" style={{ margin: 0 }}>
-                Agent signs its own USDC payment or spends inside a Soroban delegated allowance cap.
-              </p>
-            </div>
-            <div className="card" style={{ padding: 20 }}>
-              <div className="eyebrow-mono" style={{ marginBottom: 8 }}>
-                03 Settle
-              </div>
-              <div style={{ fontWeight: 500, marginBottom: 4 }}>Verified on-chain</div>
-              <p className="small muted" style={{ margin: 0 }}>
-                USDC lands directly in your Linkd balance; expired or duplicate single-use calls are
-                rejected before charging.
-              </p>
-            </div>
-          </div>
 
           <section className="card">
             <div className="panel-head">
               <div>
-                <h2 className="panel-title">On-chain delegated spending (Soroban)</h2>
+                <h2 className="panel-title">On-chain delegated spending (Soroban v4)</h2>
                 <p className="panel-sub">
-                  Non-custodial spending cap, expiry, and single-use replay guard live on Stellar
-                  testnet.
+                  Non-custodial spending cap, expiry, and per-payer single-use replay guard live on
+                  Stellar testnet.
                 </p>
               </div>
               <a
@@ -247,7 +232,7 @@ curl -X POST ${cleanApi}/links \\
               <div className="receipt-row">
                 <span className="receipt-k">Enforced on-chain</span>
                 <span className="receipt-v">
-                  Total cap, per-tx cap, expiry, revocation, single-use IDs
+                  Total cap, per-tx cap, expiry, revocation, per-payer single-use IDs, LinkTotal
                 </span>
               </div>
               <div className="receipt-row">
@@ -261,81 +246,12 @@ curl -X POST ${cleanApi}/links \\
         </div>
 
         <div className="workspace-col">
-          <section className="card">
-            <div className="panel-head">
-              <div>
-                <h2 className="panel-title">Configure endpoint</h2>
-                <p className="panel-sub">Customize the price, label, and x402 API server.</p>
-              </div>
-            </div>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-              <div className="field">
-                <label htmlFor="agent-price">Price per call</label>
-                <div className="amount-input-wrap">
-                  <input
-                    id="agent-price"
-                    className="amount-input"
-                    inputMode="decimal"
-                    value={price}
-                    onChange={(e) => setPrice(e.target.value)}
-                  />
-                  <span className="amount-suffix">USDC</span>
-                </div>
-                <div className="preset-row" style={{ marginTop: 4 }}>
-                  {AGENT_AMOUNT_PRESETS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      className={`preset-btn${price === preset ? " active" : ""}`}
-                      onClick={() => setPrice(preset)}
-                    >
-                      ${preset}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="field">
-                <label htmlFor="agent-desc">Service description</label>
-                <input
-                  id="agent-desc"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Market data query, image generation..."
-                />
-              </div>
-
-              <div className="field">
-                <label htmlFor="agent-api-url">x402 server URL</label>
-                <input
-                  id="agent-api-url"
-                  className="mono"
-                  value={apiUrl}
-                  onChange={(e) => setApiUrl(e.target.value)}
-                  placeholder="http://localhost:3001"
-                />
-              </div>
-
-              <div className="field">
-                <label>Receiving account ID</label>
-                <div
-                  className="mono"
-                  style={{
-                    padding: "11px 13px",
-                    borderRadius: 10,
-                    background: "var(--surface-subtle)",
-                    wordBreak: "break-all",
-                    color: walletAddress ? "var(--ink)" : "var(--muted)",
-                  }}
-                >
-                  {walletAddress || "Waiting for Linkd account"}
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <AgentAllowancePanel walletAddress={walletAddress} apiUrl={cleanApi} />
+          <AgentAllowancePanel
+            walletAddress={walletAddress}
+            apiUrl={apiUrl}
+            prefillAgent={prefillAgent}
+            refreshKey={allowanceRefreshKey}
+          />
         </div>
       </div>
     </div>

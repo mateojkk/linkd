@@ -126,9 +126,25 @@ export interface PaymentLinkRow {
   single_use: boolean;
   created_by: string | null;
   created_at: string | number;
+  agent_settlement_tx_hashes?: unknown;
 }
 
 export function paymentLinkRowToPublic(row: PaymentLinkRow) {
+  const rawHints = Array.isArray(row.agent_settlement_tx_hashes)
+    ? row.agent_settlement_tx_hashes
+    : [];
+  const agentSettlements: Array<{ txHash: string; createdAt: number }> = [];
+  for (const item of rawHints) {
+    if (item && typeof item === "object" && "txHash" in item) {
+      const rec = item as { txHash?: unknown; createdAt?: unknown };
+      if (typeof rec.txHash === "string" && rec.txHash.trim()) {
+        agentSettlements.push({
+          txHash: rec.txHash.trim(),
+          createdAt: Number(rec.createdAt || 0),
+        });
+      }
+    }
+  }
   return {
     id: row.id,
     paymentId: row.payment_id,
@@ -142,11 +158,12 @@ export function paymentLinkRowToPublic(row: PaymentLinkRow) {
     singleUse: Boolean(row.single_use),
     createdBy: row.created_by,
     createdAt: Number(row.created_at),
+    agentSettlements,
   };
 }
 
 const PAYMENT_LINK_COLUMNS =
-  "id, payment_id, recipient, asset_code, asset_issuer, amount_stroops, description, expires_at, single_use, created_by, created_at";
+  "id, payment_id, recipient, asset_code, asset_issuer, amount_stroops, description, expires_at, single_use, created_by, created_at, agent_settlement_tx_hashes";
 
 export async function getPaymentLinkByIdOrPaymentId(
   id: string

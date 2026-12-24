@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { formatTokenAmount, parseTokenAmount } from "@linkd/core";
 import { fetchDelegation, type DelegationInfo } from "@/lib/agent-api";
 import {
+  formatStellarError,
   grantAgentAllowanceWithPrivySigner,
   revokeAgentAllowanceWithPrivySigner,
 } from "@/lib/linkd";
@@ -48,9 +49,13 @@ type Row = { agent: string; info: DelegationInfo | null };
 export default function AgentAllowancePanel({
   walletAddress,
   apiUrl,
+  prefillAgent,
+  refreshKey = 0,
 }: {
   walletAddress: string | null;
   apiUrl: string;
+  prefillAgent?: string;
+  refreshKey?: number;
 }) {
   const session = useLinkdSession();
   const [agent, setAgent] = useState("");
@@ -82,7 +87,13 @@ export default function AgentAllowancePanel({
 
   useEffect(() => {
     void refreshRows();
-  }, [refreshRows]);
+  }, [refreshRows, refreshKey]);
+
+  useEffect(() => {
+    if (prefillAgent && ADDRESS_RE.test(prefillAgent)) {
+      setAgent(prefillAgent);
+    }
+  }, [prefillAgent]);
 
   async function handleGrant() {
     setError("");
@@ -133,7 +144,7 @@ export default function AgentAllowancePanel({
       setRecipientFilter("");
       await refreshRows();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not authorize agent.");
+      setError(formatStellarError(e, "Could not authorize agent."));
     } finally {
       setBusy("");
     }
@@ -157,7 +168,7 @@ export default function AgentAllowancePanel({
       setConfirmRevoke("");
       await refreshRows();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not revoke delegation.");
+      setError(formatStellarError(e, "Could not revoke delegation."));
     } finally {
       setBusy("");
     }
@@ -281,11 +292,11 @@ export default function AgentAllowancePanel({
         )}
 
         <button type="submit" className="btn-full" disabled={!walletAddress || busy !== ""}>
-          {busy === "grant" ? "Confirming with passkey..." : "Authorize AI Agent"}
+          {busy === "grant" ? "Authorizing on Stellar..." : "Authorize AI Agent"}
         </button>
         {!walletAddress && (
           <p className="xs muted" style={{ textAlign: "center", margin: 0 }}>
-            Sign in with a passkey Smart Account to authorize an agent.
+            Sign in with your Linkd email account to authorize an agent.
           </p>
         )}
       </form>

@@ -18,6 +18,12 @@ import {
   filterVerifiedLinkPaidEvent,
   reconcileDurableLinkTotal,
 } from "../lib/link-events.ts";
+import {
+  base64DecodeJson,
+  base64EncodeJson,
+  parseLinkIdFromInput,
+  translateAllowanceContractError,
+} from "../lib/agent-x402-utils.ts";
 
 const require = createRequire(import.meta.url);
 const { Address, Keypair, nativeToScVal, xdr } = require("../node_modules/@stellar/stellar-sdk");
@@ -436,5 +442,44 @@ describe("indexer proxy segment validation", () => {
     assert.equal(validateIndexerProxySegments(["api", "lookup-address", "not-an-address"]), null);
     assert.equal(validateIndexerProxySegments(["api", "stats", "extra"]), null);
     assert.equal(validateIndexerProxySegments(["admin", "stats"]), null);
+  });
+});
+
+describe("agent-x402-utils", () => {
+  it("extracts valid payment IDs from unified URLs, legacy URLs, or bare IDs", () => {
+    assert.equal(
+      parseLinkIdFromInput("https://trylinkd.vercel.app/pay/ld_0123456789abcdef"),
+      "ld_0123456789abcdef"
+    );
+    assert.equal(
+      parseLinkIdFromInput("https://trylinkd-x402.vercel.app/links/ld_abcdef0123456789/agent-resource"),
+      "ld_abcdef0123456789"
+    );
+    assert.equal(parseLinkIdFromInput("  LD_AABBCCDDEEFF0011  "), "ld_aabbccddeeff0011");
+    assert.equal(parseLinkIdFromInput("not-a-link"), null);
+    assert.equal(parseLinkIdFromInput(""), null);
+  });
+
+  it("translates LinkdAgentAllowance contract error codes to readable messages", () => {
+    assert.match(
+      translateAllowanceContractError("HostError: Error(Contract, #5)"),
+      /revoked/i
+    );
+    assert.match(
+      translateAllowanceContractError("HostError: Error(Contract, #7)"),
+      /per-transaction/i
+    );
+    assert.match(
+      translateAllowanceContractError("HostError: Error(Contract, #10)"),
+      /single-use/i
+    );
+    assert.equal(translateAllowanceContractError("Network timeout"), "Network timeout");
+  });
+
+  it("round-trips UTF-8 JSON payloads through base64 safely", () => {
+    const sample = { x402Version: 2, desc: "Cafe payment: €5", amount: "50000000" };
+    const encoded = base64EncodeJson(sample);
+    assert.deepEqual(base64DecodeJson(encoded), sample);
+    assert.equal(base64DecodeJson("!!!invalid!!!"), null);
   });
 });

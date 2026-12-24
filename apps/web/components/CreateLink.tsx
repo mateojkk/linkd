@@ -100,12 +100,42 @@ export default function CreateLink({
       const full = `${window.location.origin}/pay/${link.paymentId}#${encoded.split("#")[1]}`;
       addLink(params);
 
-      // Register the matching x402 agent endpoint if api-x402 is configured;
-      // stateless link creation always succeeds even when api-x402 is offline.
+      // Persist link parameters via authenticated same-origin /api/links first
+      // (shared Postgres read by both web and api-x402), falling back to direct
+      // agent API registration if needed. Stateless hash URLs always work too.
       const apiUrl = getConfiguredAgentApiUrl();
       let agentResourceUrl: string | null = null;
       let shareUrl = full;
-      if (apiUrl) {
+      let persisted = false;
+
+      try {
+        const apiRes = await fetch("/api/links", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            recipient: params.recipient,
+            amount: params.amount,
+            assetCode: params.assetCode,
+            assetIssuer: params.assetIssuer,
+            description: params.description,
+            paymentId: params.paymentId,
+            expiresAt: params.expiresAt,
+            singleUse: params.singleUse,
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (apiRes.ok) {
+          persisted = true;
+          shareUrl = `${window.location.origin}/pay/${params.paymentId}`;
+          if (apiUrl) {
+            agentResourceUrl = `${apiUrl.replace(/\/+$/, "")}/links/${params.paymentId}/agent-resource`;
+          }
+        }
+      } catch {
+        // Fall through to registerAgentLink or stateless fragment URL.
+      }
+
+      if (!persisted && apiUrl) {
         const reg = await registerAgentLink(apiUrl, {
           recipient: params.recipient,
           amount: params.amount,

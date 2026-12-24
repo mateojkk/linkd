@@ -1,5 +1,6 @@
 "use client";
 
+import CreateLink from "@/components/CreateLink";
 import MyLinks from "@/components/MyLinks";
 import { useWalletAccount } from "@/lib/use-wallet";
 
@@ -8,7 +9,7 @@ export default function LinksPage() {
 
   if (!session.ready || !session.authenticated) {
     return (
-      <div className="app-wrap-medium">
+      <div className="app-wrap">
         <div className="loading-wrap">
           <div className="loading-dots" aria-label="Checking session">
             <span />
@@ -21,10 +22,17 @@ export default function LinksPage() {
   }
 
   return (
-    <div className="app-wrap-medium">
-      <section className="card">
-        <MyLinks walletAddress={walletAddress} />
-      </section>
+    <div className="app-wrap">
+      <div className="workspace-grid">
+        <div className="workspace-col">
+          <CreateLink defaultRecipient={walletAddress} />
+        </div>
+        <div className="workspace-col">
+          <section className="card">
+            <MyLinks walletAddress={walletAddress} />
+          </section>
+        </div>
+      </div>
     </div>
   );
 }

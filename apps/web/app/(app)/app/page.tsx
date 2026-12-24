@@ -3,31 +3,37 @@
 import { useState } from "react";
 import Link from "next/link";
 import AddTestFunds from "@/components/AddTestFunds";
-import CreateLink from "@/components/CreateLink";
+import WithdrawFunds from "@/components/WithdrawFunds";
 import QrCode from "@/components/QrCode";
 import {
   useWalletAccount,
   formatBalanceDisplay,
+  formatShortTime,
   truncateAddress,
   explorerAddressUrl,
+  explorerTxUrl,
 } from "@/lib/use-wallet";
 
 export default function OverviewPage() {
   const {
     session,
     walletAddress,
+    balances,
     usdcBalance,
     usdcReady,
+    activity,
     refreshing,
     notice,
     error,
     setNotice,
     setError,
     refreshAccount,
-  } = useWalletAccount({ loadActivity: false });
+  } = useWalletAccount({ loadActivity: true, activityLimit: 5 });
 
   const [addressCopied, setAddressCopied] = useState(false);
   const [showQr, setShowQr] = useState(false);
+
+  const xlmBalance = balances?.find((b) => b.code === "XLM");
 
   async function copyAccountId() {
     if (!walletAddress) return;
@@ -61,7 +67,7 @@ export default function OverviewPage() {
                 <Link href="/login" style={{ textDecoration: "underline" }}>
                   Sign in with email
                 </Link>{" "}
-                to receive real USDC on Stellar testnet with zero extensions.
+                to receive and withdraw real USDC on Stellar testnet with zero extensions.
               </div>
             </div>
           )}
@@ -85,7 +91,7 @@ export default function OverviewPage() {
       )}
 
       <div className="workspace-grid">
-        {/* Left: Obsidian Linkd Balance Card + Quick Navigation */}
+        {/* Left: Obsidian Linkd Balance Card + Recent Activity + Quick Navigation */}
         <div className="workspace-col">
           <section className="wallet-card" aria-label="Linkd balance">
             <div className="wallet-top">
@@ -117,7 +123,7 @@ export default function OverviewPage() {
                   <div className="wallet-meta-line">
                     <span>
                       {usdcReady
-                        ? "Linkd embedded wallet · Ready to receive"
+                        ? "Linkd embedded wallet · Ready to receive & withdraw"
                         : "Setting up testnet USDC..."}
                     </span>
                   </div>
@@ -162,6 +168,9 @@ export default function OverviewPage() {
                     className="on-dark small-btn"
                     onSuccess={() => refreshAccount(walletAddress)}
                   />
+                  <Link href="/app/links" className="btn accent small-btn">
+                    Create link
+                  </Link>
                 </div>
 
                 {showQr && (
@@ -171,14 +180,14 @@ export default function OverviewPage() {
                     </div>
                     <div style={{ flex: 1, minWidth: 200 }}>
                       <div style={{ fontWeight: 500, fontSize: 14, color: "#fff" }}>
-                        Scan to pay directly
+                        Scan to deposit directly
                       </div>
                       <p
                         className="small"
                         style={{ color: "rgba(255,255,255,0.62)", margin: "6px 0 10px" }}
                       >
-                        For tracked invoices and automatic status updates, create a payment link on
-                        the right.
+                        For tracked invoices and automatic AI agent x402 checkout, create a link in
+                        the Links tab.
                       </p>
                       <button
                         type="button"
@@ -210,6 +219,67 @@ export default function OverviewPage() {
             )}
           </section>
 
+          <section className="card">
+            <div className="panel-head" style={{ marginBottom: 12 }}>
+              <div>
+                <h2 className="panel-title">Recent activity</h2>
+                <p className="panel-sub">Latest incoming and outgoing transfers on Stellar.</p>
+              </div>
+              <Link href="/app/activity" className="btn ghost xs-btn">
+                View all
+              </Link>
+            </div>
+
+            {activity.length === 0 ? (
+              <p className="small muted" style={{ margin: 0 }}>
+                No on-chain transfers yet. Add test funds or share a payment link to get started.
+              </p>
+            ) : (
+              <div className="link-list">
+                {activity.map((tx) => (
+                  <div
+                    key={`${tx.txHash}-${tx.direction}`}
+                    className="receipt-row"
+                    style={{ padding: "10px 0", borderBottom: "1px solid var(--divider)" }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 500 }}>
+                        {tx.direction === "in" ? "Received" : "Sent"}{" "}
+                        <span className="muted mono xs">
+                          {tx.memo ? `(${tx.memo})` : truncateAddress(tx.counterparty)}
+                        </span>
+                      </div>
+                      <div className="xs muted">
+                        {formatShortTime(tx.createdAt)} ·{" "}
+                        <a
+                          href={explorerTxUrl(tx.txHash)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="mono"
+                          style={{ textDecoration: "underline" }}
+                        >
+                          {tx.txHash.slice(0, 10)}...
+                        </a>
+                      </div>
+                    </div>
+                    <div
+                      className="mono tabular"
+                      style={{
+                        fontWeight: 500,
+                        fontSize: 13.5,
+                        color: tx.direction === "in" ? "var(--accent-ink, #16a34a)" : "var(--ink)",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {tx.direction === "in" ? "+" : "-"}
+                      {formatBalanceDisplay(tx.amount)} {tx.assetCode}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
           <div className="grid2">
             <Link
               href="/app/links"
@@ -220,10 +290,10 @@ export default function OverviewPage() {
                 Links
               </div>
               <div style={{ fontSize: 16, fontWeight: 500, marginBottom: 4 }}>
-                Payment links ledger
+                Create & track links
               </div>
               <p className="small muted" style={{ margin: 0 }}>
-                Track paid, partial, and expired links verified live on-chain.
+                Create unified payment links and track live status verified on-chain.
               </p>
             </Link>
 
@@ -236,18 +306,23 @@ export default function OverviewPage() {
                 Agents
               </div>
               <div style={{ fontSize: 16, fontWeight: 500, marginBottom: 4 }}>
-                AI agent endpoints
+                x402 Agent Studio
               </div>
               <p className="small muted" style={{ margin: 0 }}>
-                Let any AI agent discover your price and pay you automatically.
+                Test live HTTP 402 agent payments and manage delegated spending caps.
               </p>
             </Link>
           </div>
         </div>
 
-        {/* Right: Create Payment Link Studio */}
+        {/* Right: Non-custodial Withdraw / Send funds */}
         <div className="workspace-col">
-          <CreateLink defaultRecipient={walletAddress} />
+          <WithdrawFunds
+            walletAddress={walletAddress}
+            usdcBalance={usdcBalance}
+            xlmBalance={xlmBalance}
+            onSuccess={() => (walletAddress ? refreshAccount(walletAddress) : undefined)}
+          />
         </div>
       </div>
     </div>
