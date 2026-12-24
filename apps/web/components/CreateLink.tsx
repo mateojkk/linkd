@@ -43,7 +43,6 @@ export default function CreateLink({
   const [created, setCreated] = useState<CreatedResult | null>(null);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
-  const [copiedAgent, setCopiedAgent] = useState(false);
 
   // Load saved defaults from /app/settings.
   useEffect(() => {
@@ -67,7 +66,6 @@ export default function CreateLink({
   async function create() {
     setError("");
     setCopied(false);
-    setCopiedAgent(false);
     try {
       const targetRecipient = (recipient || defaultRecipient || "").trim();
       if (!targetRecipient) {
@@ -192,28 +190,11 @@ export default function CreateLink({
             </button>
           </div>
 
-          {created.agentResourceUrl && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <span className="xs muted">Live AI agent endpoint (HTTP 402)</span>
-              <div className="created-url-box">
-                <span className="created-url-link" title={created.agentResourceUrl}>
-                  {created.agentResourceUrl}
-                </span>
-                <button
-                  type="button"
-                  className="secondary xs-btn"
-                  onClick={async () => {
-                    if (!created.agentResourceUrl) return;
-                    await navigator.clipboard.writeText(created.agentResourceUrl);
-                    setCopiedAgent(true);
-                    setTimeout(() => setCopiedAgent(false), 2000);
-                  }}
-                >
-                  {copiedAgent ? "Copied" : "Copy"}
-                </button>
-              </div>
-            </div>
-          )}
+          <p className="xs muted" style={{ margin: 0, lineHeight: 1.5 }}>
+            {created.agentResourceUrl
+              ? "One link for humans and AI agents. Open in a browser to pay, or send this exact URL to an AI agent (HTTP 402)."
+              : "Share this link to get paid. Payment status is verified live on Stellar."}
+          </p>
 
           <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
             <div className="qr-frame">

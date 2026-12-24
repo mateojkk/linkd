@@ -349,6 +349,13 @@ export function createApp(options = {}) {
         .map((s) => s.trim())
         .filter(Boolean)
     : null;
+  const webAppUrl = (
+    options.webAppUrl ||
+    process.env.WEB_APP_URL ||
+    (allowedCorsOrigins && allowedCorsOrigins.length > 0 ? allowedCorsOrigins[0] : "")
+  )
+    .trim()
+    .replace(/\/+$/, "");
 
   app.use((req, res, next) => {
     if (allowedCorsOrigins) {
@@ -595,6 +602,21 @@ export function createApp(options = {}) {
   // Dynamic x402 agent resource endpoint with strict lifecycle enforcement.
   app.get(
     "/links/:id/agent-resource",
+    // Step 0: If a human opens the raw agent-resource URL in a browser,
+    // send them to the unified /pay/:id checkout page instead of @x402/paywall HTML.
+    (req, res, next) => {
+      const accept = String(req.headers.accept || "").toLowerCase();
+      const hasPaymentHeader =
+        Boolean(req.headers["payment-signature"]) ||
+        Boolean(req.headers["x-payment"]);
+      if (webAppUrl && accept.includes("text/html") && !hasPaymentHeader) {
+        return res.redirect(
+          302,
+          `${webAppUrl}/pay/${encodeURIComponent(req.params.id)}`
+        );
+      }
+      return next();
+    },
     // Step 1: Enforce link existence, expiry, and single-use BEFORE charging via x402.
     async (req, res, next) => {
       const link = links.get(req.params.id);

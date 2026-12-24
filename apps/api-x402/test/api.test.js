@@ -475,4 +475,39 @@ describe("api-x402 lifecycle and verification", () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("redirects human browser requests on /agent-resource to /pay/:id while agents get HTTP 402", async () => {
+    const { app } = createApp({
+      webAppUrl: "https://trylinkd.vercel.app",
+      fetchHumanPayments: async () => [],
+      verifySettlementTx: async () => ({ verifiedOnChain: true, createdAt: 1_700_000_000 }),
+      createPaymentMiddleware: mockPaymentMiddleware,
+    });
+    const srv = await startTestServer(app);
+    try {
+      const createRes = await fetch(`${srv.baseUrl}/links`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recipient: RECIPIENT, amount: "1.25", singleUse: true }),
+      });
+      const created = await createRes.json();
+
+      const browserRes = await fetch(`${srv.baseUrl}/links/${created.id}/agent-resource`, {
+        headers: { Accept: "text/html,application/xhtml+xml" },
+        redirect: "manual",
+      });
+      assert.equal(browserRes.status, 302);
+      assert.equal(
+        browserRes.headers.get("location"),
+        `https://trylinkd.vercel.app/pay/${created.id}`
+      );
+
+      const agentRes = await fetch(`${srv.baseUrl}/links/${created.id}/agent-resource`, {
+        headers: { Accept: "application/json" },
+      });
+      assert.equal(agentRes.status, 402);
+    } finally {
+      await srv.close();
+    }
+  });
 });

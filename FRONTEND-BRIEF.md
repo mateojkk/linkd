@@ -77,6 +77,7 @@ Do not remove, stub out, or hide any of these wired flows:
 - Optional **Security: Passkeys & 2FA** card in `/app/settings` (add/remove passkey, manage 2FA/MFA)
 - **Add test funds** button calling `POST /api/testnet/faucet` on `/app` and `/pay/[id]`
 - Short-link copy/share + cross-device link sync in `CreateLink`, `MyLinks`, and `PayLink`
+- **One unified link (`/pay/ld_...`)** in `CreateLink`: serves human checkout in browsers and HTTP 402 to AI agents automatically (do not split back into two separate URL boxes)
 - **Pay custom amount** input on `/pay/[id]` validated with `parseTokenAmount` from `@linkd/core`
 - All 3 checkout tabs on `/pay/[id]`: **Email**, **Browser wallet** (`connectBrowserWallet`, `signWithBrowserWallet`, Friendbot XLM, trustline enable, faucet), and **QR / Manual** (SEP-0007)
 - `AgentAllowancePanel` (grant/revoke via Privy signer + live delegation read)

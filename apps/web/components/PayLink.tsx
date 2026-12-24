@@ -1168,8 +1168,10 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
             <summary>Pay with an AI agent (HTTP 402)</summary>
             <div className="checkout-fold-body">
               <p className="xs muted" style={{ margin: 0, lineHeight: 1.55 }}>
-                Agents can settle this request over x402 via{" "}
-                <span className="mono">apps/api-x402</span>, or send a direct Stellar payment to{" "}
+                Same link, two rails. Send{" "}
+                <span className="mono">/pay/{link.paymentId}</span>{" "}
+                to any x402 agent client (returns HTTP 402 automatically when requested without{" "}
+                <span className="mono">Accept: text/html</span>), or pay directly to{" "}
                 <span className="mono">{truncateAddress(link.recipient)}</span> with memo{" "}
                 <span className="mono">{link.paymentId}</span>.
               </p>
