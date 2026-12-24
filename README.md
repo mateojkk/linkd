@@ -111,8 +111,8 @@ npm run demo:delegation
 ```
 
 Funds fresh `payer`, `agent`, and `recipient` accounts via friendbot and
-runs against the live deployed v3 testnet contract
-`CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ`:
+runs against the live deployed v4 testnet contract
+`CCMEUFQQIGE5KPFJUZLBXW5IUX6YLAMFSCENL2CM6ZIMOLS2CLJSLHTW`:
 1. Payer grants SEP-41 `approve` + `grant_allowance` (25 total, 10 max/tx, 1h expiry).
 2. Agent settles a Linkd link (8 units) directly `payer -> recipient`.
 3. Over-cap spend (12 > 10) is rejected on-chain (`Error(Contract, #7)`).
@@ -158,7 +158,7 @@ npm run dev          # http://localhost:3000
 | Area | Status |
 |---|---|
 | `@linkd/core` (link model, bigint stroops, lifecycle, derivation) | **Real**, unit-tested offline (`npm test`) |
-| `contracts/agent-allowance` (Soroban delegated spending policy + `pay_direct`) | **Real & deployed on Stellar testnet** (`CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ`), unit-tested (`cargo test`, 6/6) and live-verified (`npm run demo:delegation`) |
+| `contracts/agent-allowance` (Soroban delegated spending policy + `pay_direct`) | **Real & deployed on Stellar testnet** (`CCMEUFQQIGE5KPFJUZLBXW5IUX6YLAMFSCENL2CM6ZIMOLS2CLJSLHTW`), unit-tested (`cargo test`, 8/8) and live-verified (`npm run demo:delegation`) |
 | Testnet Horizon derivation demo (Tier 2) | **Real on Stellar testnet**, verified via Horizon; uses self-issued `LINKUSD` unless `ASSET_ISSUER` is set |
 | `apps/api-x402` (x402 server, lifecycle guards, on-chain tx check) | **Real, deployed on Vercel, and live-verified** (`https://trylinkd-x402.vercel.app`, `facilitatorMode: "openzeppelin"`), Tier 3 Circle testnet USDC settlement + `HTTP 409` single-use replay protection verified live on Stellar Testnet, offline lifecycle suite in `npm test` |
 | `apps/web` (sidebar workspace, dark mode, create/pay, profile, settings) | **Real & deployed on Vercel** (`https://trylinkd.vercel.app`, Privy Email OTP + embedded Stellar wallets with optional Passkeys & 2FA/MFA in Settings, any Stellar browser/web wallet checkout via `@creit.tech/stellar-wallets-kit` v2, Supabase Postgres metadata, Circle Testnet USDC faucet; zero-secret preview mode when `NEXT_PUBLIC_PRIVY_APP_ID` is unset) |
@@ -176,11 +176,11 @@ npm run dev          # http://localhost:3000
 
 ## On-chain evidence (Stellar Testnet)
 
-### 1. Deployed Soroban Contract: `LinkdAgentAllowance` (v3 with `pay_direct`, 2026-12-22)
-- **Contract ID:** `CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ`
-- **Stellar Lab:** https://lab.stellar.org/r/testnet/contract/CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ
-- **WASM Upload TX:** https://stellar.expert/explorer/testnet/tx/995440f883944b162706b24b1825e3e389c1bc8ccef2b730555de7e7a3429619
-- **Contract Deploy TX:** https://stellar.expert/explorer/testnet/tx/45ede6895cca0076aedc6f69798e8a7a6e97cbfb7f49921a04941c94417fc22e
+### 1. Deployed Soroban Contract: `LinkdAgentAllowance` (v4 hardened, 2026-12-24)
+- **Contract ID:** `CCMEUFQQIGE5KPFJUZLBXW5IUX6YLAMFSCENL2CM6ZIMOLS2CLJSLHTW`
+- **Stellar Lab:** https://lab.stellar.org/r/testnet/contract/CCMEUFQQIGE5KPFJUZLBXW5IUX6YLAMFSCENL2CM6ZIMOLS2CLJSLHTW
+- **WASM Upload TX:** https://stellar.expert/explorer/testnet/tx/b8eb806238801fcf2d58b0bc6b742620dc0ce7743b2204bb5f44f53666ce0bdb
+- **Contract Deploy TX:** https://stellar.expert/explorer/testnet/tx/e6bf389b1ceeee1d996fb41c3db8c8ba48389804c21ae5ea8ae8357750879722
 
 ### 2. Live x402 AI Agent Payment via OpenZeppelin Facilitator (Tier 3, 2026-12-24)
 - **Server:** `https://linkd-x402.vercel.app` (`POST /links`, `GET /links/ld_8f7a7542dbdd4421/agent-resource`)

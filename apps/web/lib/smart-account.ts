@@ -63,10 +63,10 @@ export const ED25519_VERIFIER_ADDRESS =
 export const SPENDING_LIMIT_POLICY_ADDRESS =
   "CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5";
 
-// LinkdAgentAllowance v3 contract on Stellar Testnet (includes pay_direct).
+// LinkdAgentAllowance v4 contract on Stellar Testnet (per-payer single-use guard + durable LinkTotal).
 export const ALLOWANCE_CONTRACT_ID =
   process.env.NEXT_PUBLIC_ALLOWANCE_CONTRACT_ID ||
-  "CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ";
+  "CCMEUFQQIGE5KPFJUZLBXW5IUX6YLAMFSCENL2CM6ZIMOLS2CLJSLHTW";
 
 // Stellar Asset Contract (SAC) addresses on testnet.
 export const NATIVE_TOKEN_CONTRACT =

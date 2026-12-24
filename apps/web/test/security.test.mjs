@@ -13,6 +13,10 @@ import {
   signSessionValue,
   verifySessionValue,
 } from "../lib/session-cookie.ts";
+import {
+  filterVerifiedLinkPaidEvent,
+  reconcileDurableLinkTotal,
+} from "../lib/link-events.ts";
 
 const require = createRequire(import.meta.url);
 const { Address, Keypair, nativeToScVal, xdr } = require("../node_modules/@stellar/stellar-sdk");
@@ -220,6 +224,23 @@ describe("relay-policy", () => {
     const okPayDirectRes = validateRelayHostFunction(okPayDirect, [DUMMY_AUTH]);
     assert.equal(okPayDirectRes.ok, true);
     assert.equal(okPayDirectRes.kind, "allowance");
+
+    // pay_direct() with unapproved fake token contract must be rejected
+    const fakeTokenPayDirect = xdr.HostFunction.hostFunctionTypeInvokeContract(
+      new xdr.InvokeContractArgs({
+        contractAddress: new Address(DEFAULT_ALLOWANCE_CONTRACT_ID).toScAddress(),
+        functionName: "pay_direct",
+        args: [
+          new Address(from).toScVal(),
+          new Address("CAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QGBA").toScVal(),
+          new Address(to).toScVal(),
+          nativeToScVal(1_000_000n, { type: "i128" }),
+          nativeToScVal("ld_0123456789abcdef", { type: "string" }),
+          nativeToScVal(true, { type: "bool" }),
+        ],
+      })
+    ).toXDR("base64");
+    assert.equal(validateRelayHostFunction(fakeTokenPayDirect, [DUMMY_AUTH]).ok, false);
   });
 
   it("rate limits excessive relay calls", () => {
@@ -255,5 +276,141 @@ describe("session-cookie HMAC", () => {
 
     // Expired
     assert.equal(await verifySessionValue(token, secret, now + 301), null);
+  });
+});
+
+describe("link-events verification and durable reconciliation", () => {
+  const recipient = "CB2N45S2CVWCIMVCHIT45HALTHIPYBNK3Z4W5ULU2PKH2NOPAKK2O2O7";
+  const realToken = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+  const fakeToken = "CAFNAAUMWLBCWSY2DDXDMQIEMBKB7LVOJQCX5PHQQ4Y2P6CEWI44QGBA";
+  const issuer = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+  const paymentId = "ld_0123456789abcdef";
+
+  it("rejects LinkPaid events with a worthless/mismatched token or wrong topic", () => {
+    const fake = filterVerifiedLinkPaidEvent({
+      topic0Symbol: "LinkPaid",
+      value: { recipient, token: fakeToken, amount: 200_000_000n },
+      expectedRecipient: recipient,
+      expectedTokenContract: realToken,
+      paymentId,
+      assetCode: "USDC",
+      assetIssuer: issuer,
+      txHash: "tx_fake",
+      createdAt: 1_700_000_000,
+    });
+    assert.equal(fake, null);
+
+    const missingToken = filterVerifiedLinkPaidEvent({
+      topic0Symbol: "LinkPaid",
+      value: { recipient, amount: 200_000_000n },
+      expectedRecipient: recipient,
+      expectedTokenContract: realToken,
+      paymentId,
+      assetCode: "USDC",
+      assetIssuer: issuer,
+      txHash: "tx_missing",
+      createdAt: 1_700_000_000,
+    });
+    assert.equal(missingToken, null);
+
+    const wrongTopic = filterVerifiedLinkPaidEvent({
+      topic0Symbol: "AllowanceGranted",
+      value: { recipient, token: realToken, amount: 200_000_000n },
+      expectedRecipient: recipient,
+      expectedTokenContract: realToken,
+      paymentId,
+      assetCode: "USDC",
+      assetIssuer: issuer,
+      txHash: "tx_topic",
+      createdAt: 1_700_000_000,
+    });
+    assert.equal(wrongTopic, null);
+
+    const valid = filterVerifiedLinkPaidEvent({
+      topic0Symbol: "LinkPaid",
+      value: { recipient, token: realToken, amount: 200_000_000n },
+      expectedRecipient: recipient,
+      expectedTokenContract: realToken,
+      paymentId,
+      assetCode: "USDC",
+      assetIssuer: issuer,
+      txHash: "tx_real",
+      createdAt: 1_700_000_000,
+    });
+    assert.ok(valid);
+    assert.equal(valid.amountStroops, 200_000_000n);
+    assert.equal(valid.txHash, "tx_real");
+  });
+
+  it("reconciles durable LinkTotal when RPC events are pruned without double counting", () => {
+    // RPC events pruned (empty array), but contract LinkTotal holds 20 USDC.
+    const recovered = reconcileDurableLinkTotal({
+      existingRecords: [],
+      paymentId,
+      recipient,
+      assetCode: "USDC",
+      assetIssuer: issuer,
+      onChainTotal: {
+        totalPaidStroops: 200_000_000n,
+        paymentCount: 2,
+        lastPaidAt: 1_700_000_123,
+      },
+    });
+    assert.ok(recovered);
+    assert.equal(recovered.amountStroops, 200_000_000n);
+    assert.equal(recovered.createdAt, 1_700_000_123);
+
+    // Recent event already accounts for all 20 USDC -> no duplicate record.
+    const dup = reconcileDurableLinkTotal({
+      existingRecords: [
+        {
+          memo: paymentId,
+          to: recipient,
+          assetCode: "USDC",
+          assetIssuer: issuer,
+          amountStroops: 200_000_000n,
+          txHash: "tx_recent",
+          createdAt: 1_700_000_123,
+          successful: true,
+        },
+      ],
+      paymentId,
+      recipient,
+      assetCode: "USDC",
+      assetIssuer: issuer,
+      onChainTotal: {
+        totalPaidStroops: 200_000_000n,
+        paymentCount: 2,
+        lastPaidAt: 1_700_000_123,
+      },
+    });
+    assert.equal(dup, null);
+
+    // Partial recent event (8 USDC) + 20 USDC persistent total -> recovers 12 USDC delta.
+    const delta = reconcileDurableLinkTotal({
+      existingRecords: [
+        {
+          memo: paymentId,
+          to: recipient,
+          assetCode: "USDC",
+          assetIssuer: issuer,
+          amountStroops: 80_000_000n,
+          txHash: "tx_recent_8",
+          createdAt: 1_700_000_123,
+          successful: true,
+        },
+      ],
+      paymentId,
+      recipient,
+      assetCode: "USDC",
+      assetIssuer: issuer,
+      onChainTotal: {
+        totalPaidStroops: 200_000_000n,
+        paymentCount: 2,
+        lastPaidAt: 1_700_000_123,
+      },
+    });
+    assert.ok(delta);
+    assert.equal(delta.amountStroops, 120_000_000n);
   });
 });

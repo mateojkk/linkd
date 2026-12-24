@@ -7,7 +7,6 @@ import {
 import { getSessionSecret, verifySessionValue } from "@/lib/session-cookie";
 import {
   getEmailLinkByContract,
-  getEmailLinkByEmail,
   linkEmailToPasskey,
   normalizeEmail,
   readCurrentWasmHash,
@@ -51,7 +50,8 @@ function readCookie(cookieHeader: string | null, name: string): string | null {
 
 /**
  * GET /api/auth/email?email=... or ?contractId=C...
- * Looks up whether an email or Smart Account contract is already linked.
+ * Requires a valid signed `linkd_party` session cookie and only returns
+ * linkage information for the authenticated caller's own account.
  */
 export async function GET(request: Request) {
   const rate = checkRelayRateLimit(`auth-email:${getClientKey(request)}`, 30, 60_000);
@@ -62,32 +62,26 @@ export async function GET(request: Request) {
     );
   }
 
+  const secret = getSessionSecret();
+  if (!secret) {
+    return NextResponse.json(
+      { ok: false, error: "Session secret is not configured." },
+      { status: 503 }
+    );
+  }
+
+  const token = readCookie(request.headers.get("cookie"), "linkd_party");
+  const session = await verifySessionValue(token, secret);
+  if (!session || (session.mode !== "privy" && session.mode !== "smart-account")) {
+    return NextResponse.json(
+      { ok: false, error: "Not authenticated." },
+      { status: 401 }
+    );
+  }
+
   const url = new URL(request.url);
   const rawEmail = url.searchParams.get("email");
   const rawContract = url.searchParams.get("contractId");
-
-  if (rawEmail) {
-    const email = normalizeEmail(rawEmail);
-    if (!email) {
-      return NextResponse.json(
-        { ok: false, error: "Invalid email address." },
-        { status: 400 }
-      );
-    }
-    const found = await getEmailLinkByEmail(email);
-    if (!found) {
-      return NextResponse.json({ ok: true, linked: false });
-    }
-    return NextResponse.json({
-      ok: true,
-      linked: true,
-      email: found.email,
-      contractId: found.contractId,
-      credentialId: found.credentialId,
-      displayName: found.displayName || null,
-      username: found.username || null,
-    });
-  }
 
   if (rawContract) {
     const contractId = rawContract.trim();
@@ -97,8 +91,25 @@ export async function GET(request: Request) {
         { status: 400 }
       );
     }
-    const found = await getEmailLinkByContract(contractId);
-    if (!found) {
+    if (contractId !== session.sub) {
+      return NextResponse.json(
+        { ok: false, error: "Forbidden: cannot look up another account." },
+        { status: 403 }
+      );
+    }
+  }
+
+  const found = await getEmailLinkByContract(session.sub);
+
+  if (rawEmail) {
+    const email = normalizeEmail(rawEmail);
+    if (!email) {
+      return NextResponse.json(
+        { ok: false, error: "Invalid email address." },
+        { status: 400 }
+      );
+    }
+    if (!found || found.email !== email) {
       return NextResponse.json({ ok: true, linked: false });
     }
     return NextResponse.json({
@@ -112,10 +123,18 @@ export async function GET(request: Request) {
     });
   }
 
-  return NextResponse.json(
-    { ok: false, error: "Provide email or contractId query parameter." },
-    { status: 400 }
-  );
+  if (!found) {
+    return NextResponse.json({ ok: true, linked: false });
+  }
+  return NextResponse.json({
+    ok: true,
+    linked: true,
+    email: found.email,
+    contractId: found.contractId,
+    credentialId: found.credentialId,
+    displayName: found.displayName || null,
+    username: found.username || null,
+  });
 }
 
 /**

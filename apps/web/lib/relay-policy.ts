@@ -14,7 +14,7 @@ export const DEFAULT_ALLOWED_TOKEN_CONTRACTS = [
 ];
 
 export const DEFAULT_ALLOWANCE_CONTRACT_ID =
-  "CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ";
+  "CCMEUFQQIGE5KPFJUZLBXW5IUX6YLAMFSCENL2CM6ZIMOLS2CLJSLHTW";
 
 type RateGlobal = typeof globalThis & {
   __linkdRelayRateLimit?: Map<string, number[]>;
@@ -185,14 +185,33 @@ export function validateRelayHostFunction(
       };
     }
 
-    // Approved LinkdAgentAllowance contract calls
+    // Approved LinkdAgentAllowance contract calls (token argument must be allowlisted)
     if (targetContract === allowanceContractId) {
-      if (
-        (fnName === "grant_allowance" && args.length === 8) ||
-        (fnName === "revoke_allowance" && args.length === 3) ||
-        (fnName === "pay_direct" && args.length === 6)
-      ) {
-        return { ok: true, kind: "allowance" };
+      const tokenArgIndex =
+        fnName === "pay_direct" && args.length === 6
+          ? 1
+          : fnName === "grant_allowance" && args.length === 8
+            ? 2
+            : fnName === "revoke_allowance" && args.length === 3
+              ? 2
+              : -1;
+      if (tokenArgIndex !== -1) {
+        try {
+          const tokenArg = args[tokenArgIndex] as { type?: string; address?: xdr.ScAddress };
+          if (tokenArg?.type === "scvAddress" && tokenArg.address) {
+            const tokenAddr = Address.fromScAddress(tokenArg.address).toString();
+            if (allowedTokens.has(tokenAddr)) {
+              return { ok: true, kind: "allowance" };
+            }
+          }
+        } catch {
+          // Fall through to rejection below.
+        }
+        return {
+          ok: false,
+          error: "Token contract on LinkdAgentAllowance call is not allowlisted.",
+          errorCode: "UNAUTHORIZED",
+        };
       }
       return {
         ok: false,

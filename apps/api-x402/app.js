@@ -26,7 +26,7 @@ export const DEFAULT_USDC_TESTNET_CONTRACT =
   "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 
 export const DEFAULT_ALLOWANCE_CONTRACT_ID =
-  "CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ";
+  "CCMEUFQQIGE5KPFJUZLBXW5IUX6YLAMFSCENL2CM6ZIMOLS2CLJSLHTW";
 
 const DEFAULT_RPC_TESTNET = "https://soroban-testnet.stellar.org";
 const DUMMY_SOURCE_ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
@@ -106,6 +106,49 @@ export async function defaultFetchIsLinkPaid(
   return Boolean(scValToNative(sim.result.retval));
 }
 
+export async function defaultFetchLinkTotal(
+  recipient,
+  tokenContract,
+  paymentId,
+  allowanceContractId,
+  rpcUrl,
+  network
+) {
+  try {
+    const server = new rpc.Server(rpcUrl);
+    const contract = new Contract(allowanceContractId);
+    const passphrase = String(network).includes("pubnet") ? Networks.PUBLIC : Networks.TESTNET;
+    const dummy = new Account(DUMMY_SOURCE_ACCOUNT, "0");
+    const tx = new TransactionBuilder(dummy, { fee: BASE_FEE, networkPassphrase: passphrase })
+      .addOperation(
+        contract.call(
+          "get_link_total",
+          new Address(recipient).toScVal(),
+          new Address(tokenContract).toScVal(),
+          nativeToScVal(paymentId, { type: "string" })
+        )
+      )
+      .setTimeout(30)
+      .build();
+
+    const sim = await server.simulateTransaction(tx);
+    if (!rpc.Api.isSimulationSuccess(sim) || !sim.result?.retval) {
+      return null;
+    }
+    const native = scValToNative(sim.result.retval);
+    if (!native || typeof native !== "object") return null;
+    const totalPaidStroops = extractTransferAmount(native.total_paid) ?? 0n;
+    if (totalPaidStroops <= 0n) return null;
+    return {
+      totalPaidStroops,
+      paymentCount: Number(native.payment_count ?? 0) || 0,
+      lastPaidAt: Number(native.last_paid_at ?? 0) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function extractTransferAmount(rawVal) {
   if (typeof rawVal === "bigint") return rawVal;
   if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
@@ -120,7 +163,13 @@ function extractTransferAmount(rawVal) {
   return null;
 }
 
-async function fetchSorobanPaymentsForContract(link, horizonUrl, rpcUrl, network) {
+async function fetchSorobanPaymentsForContract(
+  link,
+  horizonUrl,
+  rpcUrl,
+  network,
+  allowanceContractId = DEFAULT_ALLOWANCE_CONTRACT_ID
+) {
   try {
     const server = new rpc.Server(rpcUrl);
     const latest = await server.getLatestLedger();
@@ -190,6 +239,35 @@ async function fetchSorobanPaymentsForContract(link, horizonUrl, rpcUrl, network
         successful: true,
       });
     }
+    // Reconcile durable contract-stored LinkTotal so contract-routed payments survive RPC event pruning.
+    const onChainTotal = await defaultFetchLinkTotal(
+      link.recipient,
+      tokenContract,
+      link.paymentId,
+      allowanceContractId,
+      rpcUrl,
+      network
+    );
+    if (onChainTotal && onChainTotal.totalPaidStroops > 0n) {
+      let countedStroops = 0n;
+      for (const r of records) {
+        if (r.successful && r.memo === link.paymentId && r.to === link.recipient) {
+          countedStroops += r.amountStroops;
+        }
+      }
+      if (onChainTotal.totalPaidStroops > countedStroops) {
+        records.push({
+          memo: link.paymentId,
+          to: link.recipient,
+          assetCode: link.assetCode,
+          assetIssuer: link.assetIssuer || DEFAULT_USDC_TESTNET_ISSUER,
+          amountStroops: onChainTotal.totalPaidStroops - countedStroops,
+          txHash: "soroban-contract-state",
+          createdAt: onChainTotal.lastPaidAt,
+          successful: true,
+        });
+      }
+    }
     return records;
   } catch {
     return [];
@@ -204,10 +282,11 @@ export async function defaultFetchHumanPayments(
   link,
   horizonUrl,
   rpcUrl = DEFAULT_RPC_TESTNET,
-  network = "stellar:testnet"
+  network = "stellar:testnet",
+  allowanceContractId = DEFAULT_ALLOWANCE_CONTRACT_ID
 ) {
   if (typeof link.recipient === "string" && link.recipient.startsWith("C")) {
-    return fetchSorobanPaymentsForContract(link, horizonUrl, rpcUrl, network);
+    return fetchSorobanPaymentsForContract(link, horizonUrl, rpcUrl, network, allowanceContractId);
   }
   const horizon = new Horizon.Server(horizonUrl);
   const raw = [];
@@ -320,7 +399,7 @@ export function createApp(options = {}) {
   const store = createMetadataStore(options.storagePath || null);
   const fetchHumanPayments =
     options.fetchHumanPayments ||
-    ((link) => defaultFetchHumanPayments(link, horizonUrl, rpcUrl, network));
+    ((link) => defaultFetchHumanPayments(link, horizonUrl, rpcUrl, network, allowanceContractId));
   const verifySettlementTx =
     options.verifySettlementTx ||
     ((txHash) => defaultVerifySettlementTx(txHash, horizonUrl));

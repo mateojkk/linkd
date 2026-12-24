@@ -40,10 +40,19 @@ pub struct Allowance {
 }
 
 #[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LinkTotal {
+    pub total_paid: i128,
+    pub payment_count: u32,
+    pub last_paid_at: u64,
+}
+
+#[contracttype]
 #[derive(Clone)]
 enum DataKey {
-    Allowance(Address, Address, Address),      // (payer, agent, token)
-    LinkPaid(Address, Address, String),        // (recipient, token, payment_id)
+    Allowance(Address, Address, Address),               // (payer, agent, token)
+    PayerLinkPaid(Address, Address, Address, String),   // (payer, recipient, token, payment_id)
+    LinkTotal(Address, Address, String),                // (recipient, token, payment_id)
 }
 
 #[contractevent]
@@ -196,9 +205,16 @@ impl LinkdAgentAllowance {
         }
 
         // Payer-enforced single_use_only policy cannot be bypassed by an untrusted agent.
+        // Keyed per (payer, recipient, token, payment_id) so an unrelated attacker's
+        // tiny payment cannot block legitimate payers from settling the link.
         let enforce_single_use = allowance.single_use_only || single_use;
         if enforce_single_use {
-            let link_key = DataKey::LinkPaid(recipient.clone(), token.clone(), payment_id.clone());
+            let link_key = DataKey::PayerLinkPaid(
+                payer.clone(),
+                recipient.clone(),
+                token.clone(),
+                payment_id.clone(),
+            );
             if env.storage().persistent().has(&link_key) {
                 return Err(Error::DuplicateLinkPayment);
             }
@@ -213,6 +229,8 @@ impl LinkdAgentAllowance {
         // Non-custodial transfer directly from payer to recipient using SEP-41 allowance.
         let token_client = token::Client::new(&env, &token);
         token_client.transfer_from(&env.current_contract_address(), &payer, &recipient, &amount);
+
+        Self::record_link_total(&env, &recipient, &token, &payment_id, amount);
 
         allowance.spent = next_spent;
         let remaining = allowance.max_total - allowance.spent;
@@ -255,7 +273,12 @@ impl LinkdAgentAllowance {
         }
 
         if single_use {
-            let link_key = DataKey::LinkPaid(recipient.clone(), token.clone(), payment_id.clone());
+            let link_key = DataKey::PayerLinkPaid(
+                payer.clone(),
+                recipient.clone(),
+                token.clone(),
+                payment_id.clone(),
+            );
             if env.storage().persistent().has(&link_key) {
                 return Err(Error::DuplicateLinkPayment);
             }
@@ -269,6 +292,8 @@ impl LinkdAgentAllowance {
 
         let token_client = token::Client::new(&env, &token);
         token_client.transfer(&payer, &recipient, &amount);
+
+        Self::record_link_total(&env, &recipient, &token, &payment_id, amount);
 
         LinkPaid {
             payment_id,
@@ -327,17 +352,78 @@ impl LinkdAgentAllowance {
         env.storage().persistent().get(&key)
     }
 
-    /// Check whether a single-use Linkd payment ID has been settled for (recipient, token).
+    /// Check whether a Linkd payment ID has received any verified contract payment
+    /// for (recipient, token). Backwards-compatible 3-arg signature.
     pub fn is_link_paid(
         env: Env,
         recipient: Address,
         token: Address,
         payment_id: String,
     ) -> bool {
+        Self::get_link_total(env, recipient, token, payment_id).total_paid > 0
+    }
+
+    /// Check whether a specific payer already settled a single-use payment ID
+    /// for (recipient, token).
+    pub fn has_payer_paid(
+        env: Env,
+        payer: Address,
+        recipient: Address,
+        token: Address,
+        payment_id: String,
+    ) -> bool {
         env.storage()
             .persistent()
-            .get(&DataKey::LinkPaid(recipient, token, payment_id))
+            .get(&DataKey::PayerLinkPaid(payer, recipient, token, payment_id))
             .unwrap_or(false)
+    }
+
+    /// Read durable cumulative contract-routed payments for (recipient, token, payment_id).
+    /// Stored persistently on-chain so payment verification survives RPC event pruning.
+    pub fn get_link_total(
+        env: Env,
+        recipient: Address,
+        token: Address,
+        payment_id: String,
+    ) -> LinkTotal {
+        env.storage()
+            .persistent()
+            .get(&DataKey::LinkTotal(recipient, token, payment_id))
+            .unwrap_or(LinkTotal {
+                total_paid: 0,
+                payment_count: 0,
+                last_paid_at: 0,
+            })
+    }
+
+    fn record_link_total(
+        env: &Env,
+        recipient: &Address,
+        token: &Address,
+        payment_id: &String,
+        amount: i128,
+    ) {
+        let total_key = DataKey::LinkTotal(recipient.clone(), token.clone(), payment_id.clone());
+        let prev = env
+            .storage()
+            .persistent()
+            .get::<DataKey, LinkTotal>(&total_key)
+            .unwrap_or(LinkTotal {
+                total_paid: 0,
+                payment_count: 0,
+                last_paid_at: 0,
+            });
+        let next = LinkTotal {
+            total_paid: prev.total_paid.saturating_add(amount),
+            payment_count: prev.payment_count.saturating_add(1),
+            last_paid_at: env.ledger().timestamp(),
+        };
+        env.storage().persistent().set(&total_key, &next);
+        env.storage().persistent().extend_ttl(
+            &total_key,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_TTL_EXTEND_TO,
+        );
     }
 }
 
@@ -604,5 +690,98 @@ mod test {
             &true,
         );
         assert_eq!(dup, Err(Ok(Error::DuplicateLinkPayment)));
+    }
+
+    #[test]
+    fn attacker_tiny_single_use_payment_cannot_block_real_payer() {
+        let (env, client, cid, payer, agent, recipient, token_addr) = setup();
+        let attacker = Address::generate(&env);
+        let payer2 = Address::generate(&env);
+        let token = TokenClient::new(&env, &token_addr);
+        // Re-registering admin isn't stored in setup(); transfer dust from payer to fund test actors.
+        token.transfer(&payer, &attacker, &100);
+        token.transfer(&payer, &payer2, &(10 * STROOPS));
+
+        let pid = String::from_str(&env, "ld_5555666677778888");
+
+        // Attacker attempts to grief the single-use paymentId with a 1-stroop payment.
+        client.pay_direct(&attacker, &token_addr, &recipient, &1, &pid, &true);
+        assert!(client.has_payer_paid(&attacker, &recipient, &token_addr, &pid));
+        assert!(!client.has_payer_paid(&payer, &recipient, &token_addr, &pid));
+
+        // Legitimate payer + delegated agent must still succeed with single_use = true.
+        client.grant_allowance(
+            &payer,
+            &agent,
+            &token_addr,
+            &(25 * STROOPS),
+            &(15 * STROOPS),
+            &0,
+            &None,
+            &true,
+        );
+        token.approve(&payer, &cid, &(25 * STROOPS), &10_000);
+        client.pay_link(&payer, &agent, &token_addr, &recipient, &(10 * STROOPS), &pid, &true);
+        assert!(client.has_payer_paid(&payer, &recipient, &token_addr, &pid));
+
+        // Another legitimate payer calling pay_direct with single_use = true also succeeds.
+        client.pay_direct(&payer2, &token_addr, &recipient, &(5 * STROOPS), &pid, &true);
+        assert!(client.has_payer_paid(&payer2, &recipient, &token_addr, &pid));
+
+        // Same payer trying to replay single_use is still rejected.
+        assert_eq!(
+            client.try_pay_direct(&attacker, &token_addr, &recipient, &1, &pid, &true),
+            Err(Ok(Error::DuplicateLinkPayment))
+        );
+        assert_eq!(
+            client.try_pay_link(&payer, &agent, &token_addr, &recipient, &(1 * STROOPS), &pid, &true),
+            Err(Ok(Error::DuplicateLinkPayment))
+        );
+    }
+
+    #[test]
+    fn get_link_total_accumulates_verified_token_payments_durably() {
+        let (env, client, _cid, payer, agent, recipient, token_addr) = setup();
+        let dummy_admin = Address::generate(&env);
+        let dummy_sac = env.register_stellar_asset_contract_v2(dummy_admin);
+        let dummy_token = dummy_sac.address();
+        StellarAssetClient::new(&env, &dummy_token).mint(&payer, &(100 * STROOPS));
+
+        let pid = String::from_str(&env, "ld_9999aaaabbbbcccc");
+
+        // Pay 50 units in a worthless dummy token first.
+        client.pay_direct(&payer, &dummy_token, &recipient, &(50 * STROOPS), &pid, &false);
+
+        // Real token total must remain zero.
+        let before = client.get_link_total(&recipient, &token_addr, &pid);
+        assert_eq!(before.total_paid, 0);
+        assert_eq!(before.payment_count, 0);
+        assert!(!client.is_link_paid(&recipient, &token_addr, &pid));
+
+        // Two real payments (8 via agent pay_link, 12 via pay_direct) accumulate cleanly.
+        client.grant_allowance(
+            &payer,
+            &agent,
+            &token_addr,
+            &(25 * STROOPS),
+            &(10 * STROOPS),
+            &0,
+            &None,
+            &false,
+        );
+        client.pay_link(&payer, &agent, &token_addr, &recipient, &(8 * STROOPS), &pid, &false);
+        env.ledger().with_mut(|l| l.timestamp = 1_700_000_050);
+        client.pay_direct(&payer, &token_addr, &recipient, &(12 * STROOPS), &pid, &false);
+
+        let after = client.get_link_total(&recipient, &token_addr, &pid);
+        assert_eq!(after.total_paid, 20 * STROOPS);
+        assert_eq!(after.payment_count, 2);
+        assert_eq!(after.last_paid_at, 1_700_000_050);
+        assert!(client.is_link_paid(&recipient, &token_addr, &pid));
+
+        // Dummy token accounting stays strictly isolated.
+        let dummy_after = client.get_link_total(&recipient, &dummy_token, &pid);
+        assert_eq!(dummy_after.total_paid, 50 * STROOPS);
+        assert_eq!(dummy_after.payment_count, 1);
     }
 }
