@@ -2,7 +2,7 @@
 
 > **Deadline:** Stellar Hacks: Full Orbit closes **2026-12-29 12:00 UTC-8**.
 > **Live Web:** https://trylinkd.vercel.app
-> **Live x402 API:** https://linkd-ugra.vercel.app
+> **Live x402 API:** https://trylinkd-x402.vercel.app
 > **Deployed Contract (v3):** `CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ`
 
 **Read first:** [`rules.md`](./rules.md), [`AGENTS.md`](./AGENTS.md), and [`brief.md`](./brief.md).
