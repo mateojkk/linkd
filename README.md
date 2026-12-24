@@ -19,9 +19,9 @@ deadline 2026-12-29).
 
 ## Live deployments (Stellar Testnet)
 
-- **Web app (Passkey Smart Accounts + Supabase Postgres + USDC Faucet):** https://linkd-live.vercel.app
-- **x402 Agent API (OpenZeppelin Channels facilitator):** https://linkd-x402.vercel.app
-- **Health checks:** https://linkd-live.vercel.app/api/health (`database: "postgres"`) and https://linkd-x402.vercel.app/health (`facilitatorMode: "openzeppelin"`)
+- **Web app (Passkey Smart Accounts + Supabase Postgres + USDC Faucet):** https://trylinked.vercel.app
+- **x402 Agent API (OpenZeppelin Channels facilitator):** https://linkd-ugra.vercel.app
+- **Health checks:** https://trylinked.vercel.app/api/health (`database: "postgres"`, `relayerMode: "oz-channels"`) and https://linkd-ugra.vercel.app/health (`facilitatorMode: "openzeppelin"`)
 
 ---
 
@@ -160,8 +160,8 @@ npm run dev          # http://localhost:3000
 | `@linkd/core` (link model, bigint stroops, lifecycle, derivation) | **Real**, unit-tested offline (`npm test`) |
 | `contracts/agent-allowance` (Soroban delegated spending policy + `pay_direct`) | **Real & deployed on Stellar testnet** (`CD6ZZULSREML3XKSIVZVZAONZL6RLADQKWN5DQAR25ZFTKQJ5WBBFIBZ`), unit-tested (`cargo test`, 6/6) and live-verified (`npm run demo:delegation`) |
 | Testnet Horizon derivation demo (Tier 2) | **Real on Stellar testnet**, verified via Horizon; uses self-issued `LINKUSD` unless `ASSET_ISSUER` is set |
-| `apps/api-x402` (x402 server, lifecycle guards, on-chain tx check) | **Real, deployed on Vercel, and live-verified** (`https://linkd-x402.vercel.app`, `facilitatorMode: "openzeppelin"`), Tier 3 Circle testnet USDC settlement + `HTTP 409` single-use replay protection verified live on Stellar Testnet, offline lifecycle suite in `npm test` |
-| `apps/web` (sidebar workspace, dark mode, create/pay, profile, settings) | **Real & deployed on Vercel** (`https://linkd-live.vercel.app`, native WebAuthn Passkey Smart Accounts via `smart-account-kit`, email + profile linking, zero-secret testnet fee-sponsoring relayer, native Soroban delegation read route, Circle Testnet USDC faucet for `C...` Smart Accounts) |
+| `apps/api-x402` (x402 server, lifecycle guards, on-chain tx check) | **Real, deployed on Vercel, and live-verified** (`https://linkd-ugra.vercel.app`, `facilitatorMode: "openzeppelin"`), Tier 3 Circle testnet USDC settlement + `HTTP 409` single-use replay protection verified live on Stellar Testnet, offline lifecycle suite in `npm test` |
+| `apps/web` (sidebar workspace, dark mode, create/pay, profile, settings) | **Real & deployed on Vercel** (`https://trylinked.vercel.app`, native WebAuthn Passkey Smart Accounts via `smart-account-kit`, any Stellar browser/web wallet checkout via `@creit.tech/stellar-wallets-kit` v2, email + profile linking, fee-sponsoring relayer, native Soroban delegation read route, Circle Testnet USDC faucet) |
 | Metadata DB (`db/schema.sql`) | **Real Supabase Postgres** via `DATABASE_URL` (smart account births, email links, profiles, link parameters only; zero `paid` booleans or balances). Falls back to local JSON with zero secrets for judges |
 
 ## Tech stack
