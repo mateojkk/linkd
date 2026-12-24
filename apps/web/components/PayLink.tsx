@@ -410,6 +410,10 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
 
   async function payWithEmailAccount() {
     if (!link || !status || !walletAddress || !session.signHash) return;
+    if (walletAddress.trim() === link.recipient.trim()) {
+      setError("You are signed in as the recipient of this link. Use another account or switch to the Browser wallet tab to pay.");
+      return;
+    }
     const amountToPay = validatedCustomAmount();
     if (!amountToPay) return;
     setPaying(true);
@@ -435,6 +439,10 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
 
   async function payWithConnectedBrowserWallet() {
     if (!link || !status || !extWallet) return;
+    if (extWallet.address.trim() === link.recipient.trim()) {
+      setError("This connected wallet is the recipient of this link. Switch wallets to pay.");
+      return;
+    }
     const amountToPay = validatedCustomAmount();
     if (!amountToPay) return;
     setPaying(true);
@@ -830,11 +838,20 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
                       </div>
                     )}
 
+                  {walletAddress.trim() === link.recipient.trim() && (
+                    <div className="banner warn" role="alert">
+                      <span>
+                        You are signed in as the recipient of this link. Use another account or
+                        switch to the Browser wallet tab to pay.
+                      </span>
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     className="btn-full"
                     onClick={() => void payWithEmailAccount()}
-                    disabled={paying}
+                    disabled={paying || walletAddress.trim() === link.recipient.trim()}
                   >
                     {paying
                       ? "Sending payment..."
@@ -1016,11 +1033,25 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
                     </div>
                   )}
 
+                  {extWallet.address.trim() === link.recipient.trim() && (
+                    <div className="banner warn" role="alert">
+                      <span>
+                        This connected wallet is the recipient of this link. Switch wallets to pay.
+                      </span>
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     className="btn-full"
                     onClick={() => void payWithConnectedBrowserWallet()}
-                    disabled={paying || preparingWallet || extNeedsFunding || extNeedsTrustline}
+                    disabled={
+                      paying ||
+                      preparingWallet ||
+                      extNeedsFunding ||
+                      extNeedsTrustline ||
+                      extWallet.address.trim() === link.recipient.trim()
+                    }
                   >
                     {paying
                       ? "Waiting for wallet signature..."

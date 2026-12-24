@@ -601,6 +601,9 @@ export async function addUsdcTrustlineWithExternalSigner(params: {
   return { hash: res.hash };
 }
 
+const SELF_PAYMENT_ERROR =
+  "You cannot pay your own payment link. Switch to a different payer account or browser wallet.";
+
 /**
  * Pay a link using any external wallet signer (Stellar browser or web wallets).
  * Supports both Soroban Smart Account (C...) and classic (G...) recipients.
@@ -611,6 +614,9 @@ export async function payWithExternalSigner(params: {
   amount: string;
   signTransaction: (unsignedXdr: string) => Promise<string>;
 }): Promise<{ hash: string }> {
+  if (params.payerAddress.trim() === params.link.recipient.trim()) {
+    throw new Error(SELF_PAYMENT_ERROR);
+  }
   const payAmount = params.amount.trim();
 
   if (isContractAddress(params.link.recipient)) {
@@ -753,6 +759,9 @@ export async function payWithPrivySigner(params: {
   amount: string;
   signHash: SignHashFn;
 }): Promise<{ hash: string }> {
+  if (params.address.trim() === params.link.recipient.trim()) {
+    throw new Error(SELF_PAYMENT_ERROR);
+  }
   const payAmount = params.amount.trim();
   if (isContractAddress(params.link.recipient)) {
     const tokenContractId = resolveLinkTokenContract(params.link);
@@ -902,6 +911,9 @@ export async function payWithDemoSecret(params: {
   amount: string; // decimal string to pay now (<= remaining)
 }) {
   const keypair = Keypair.fromSecret(params.secret);
+  if (keypair.publicKey() === params.link.recipient.trim()) {
+    throw new Error(SELF_PAYMENT_ERROR);
+  }
   const payAmount = params.amount.trim();
 
   if (isContractAddress(params.link.recipient)) {
