@@ -1,23 +1,38 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import {
+  addUsdcTrustlineWithExternalSigner,
   decodeLinkHash,
   deriveLinkStatusFromChain,
   explorerAddressUrl,
   explorerTxUrl,
   getAccountBalances,
+  getClassicWalletStatus,
+  isContractAddress,
+  isTestnetNetwork,
   payWithDemoSecret,
-  TESTNET_USDC_ISSUER,
+  payWithExternalSigner,
   resolveLinkTokenContract,
+  TESTNET_USDC_ISSUER,
+  type ClassicWalletStatus,
   type LinkParams,
 } from "@/lib/linkd";
+import {
+  buildSep0007PayUri,
+  connectBrowserWallet,
+  disconnectBrowserWallet,
+  signWithBrowserWallet,
+  type ConnectedBrowserWallet,
+} from "@/lib/browser-wallets";
 import { fetchLinkMetadata, getConfiguredAgentApiUrl } from "@/lib/agent-api";
 import { payLinkWithSmartAccount } from "@/lib/smart-account";
 import { formatTokenAmount, parseTokenAmount } from "@linkd/core";
 import AddTestFunds from "@/components/AddTestFunds";
+import QrCode from "@/components/QrCode";
 import { useLinkdSession } from "@/components/Providers";
+
+type PayMethod = "passkey" | "wallet" | "qr";
 
 type Status = {
   status: string;
@@ -40,6 +55,22 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [method, setMethod] = useState<PayMethod>("passkey");
+
+  // Passkey inline signup state
+  const [showCreatePasskey, setShowCreatePasskey] = useState(false);
+  const [signupEmail, setSignupEmail] = useState("");
+  const [signupName, setSignupName] = useState("");
+  const [signupProgress, setSignupProgress] = useState("");
+  const [creatingPasskey, setCreatingPasskey] = useState(false);
+
+  // Connected external browser/web wallet state
+  const [extWallet, setExtWallet] = useState<ConnectedBrowserWallet | null>(null);
+  const [extWalletStatus, setExtWalletStatus] = useState<ClassicWalletStatus | null>(null);
+  const [connectingWallet, setConnectingWallet] = useState(false);
+  const [preparingWallet, setPreparingWallet] = useState(false);
+
+  // Common checkout state
   const [secret, setSecret] = useState("");
   const [paying, setPaying] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
@@ -50,6 +81,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
   const [customAmountTouched, setCustomAmountTouched] = useState(false);
 
   const walletAddress = session.walletAddress;
+  const isTestnet = isTestnetNetwork();
 
   async function refresh(params: LinkParams, resetCustomAmount = false) {
     setLoading(true);
@@ -124,10 +156,27 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
     }
   }
 
+  async function refreshExtWalletStatus(address: string) {
+    if (isContractAddress(address)) {
+      setExtWalletStatus(null);
+      return;
+    }
+    const next = await getClassicWalletStatus(address);
+    setExtWalletStatus(next);
+  }
+
   useEffect(() => {
     void refreshPayerBalance();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [walletAddress, link?.assetCode, status?.remainingStroops]);
+
+  useEffect(() => {
+    if (extWallet) {
+      void refreshExtWalletStatus(extWallet.address);
+    } else {
+      setExtWalletStatus(null);
+    }
+  }, [extWallet, status?.remainingStroops]);
 
   async function copyText(key: string, value: string) {
     await navigator.clipboard.writeText(value);
@@ -146,6 +195,90 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
       setError(e instanceof Error ? e.message : "Could not sign in with passkey.");
     } finally {
       setSigningIn(false);
+    }
+  }
+
+  async function handleCreatePasskey(e: React.FormEvent) {
+    e.preventDefault();
+    const email = signupEmail.trim();
+    if (!email) {
+      setError("Enter an email address to link with your passkey wallet.");
+      return;
+    }
+    setCreatingPasskey(true);
+    setSignupProgress("Starting passkey setup...");
+    setError("");
+    try {
+      await session.createPasskeyAccount(
+        { email, displayName: signupName.trim() || undefined },
+        (stage) => setSignupProgress(stage)
+      );
+      setShowCreatePasskey(false);
+      setSignupEmail("");
+      setSignupName("");
+      setSignupProgress("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create passkey wallet.");
+      setSignupProgress("");
+    } finally {
+      setCreatingPasskey(false);
+    }
+  }
+
+  async function handleConnectBrowserWallet() {
+    setConnectingWallet(true);
+    setError("");
+    try {
+      const connected = await connectBrowserWallet();
+      setExtWallet(connected);
+      await refreshExtWalletStatus(connected.address);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not connect browser wallet.");
+    } finally {
+      setConnectingWallet(false);
+    }
+  }
+
+  async function handleDisconnectBrowserWallet() {
+    await disconnectBrowserWallet();
+    setExtWallet(null);
+    setExtWalletStatus(null);
+    setError("");
+  }
+
+  async function handleFundExtWalletXlm() {
+    if (!extWallet) return;
+    setPreparingWallet(true);
+    setError("");
+    try {
+      const res = await fetch(
+        `https://friendbot.stellar.org/?addr=${encodeURIComponent(extWallet.address)}`
+      );
+      if (!res.ok) {
+        throw new Error(`Friendbot returned HTTP ${res.status}.`);
+      }
+      await refreshExtWalletStatus(extWallet.address);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not fund testnet XLM.");
+    } finally {
+      setPreparingWallet(false);
+    }
+  }
+
+  async function handleEnableExtWalletUsdc() {
+    if (!extWallet) return;
+    setPreparingWallet(true);
+    setError("");
+    try {
+      await addUsdcTrustlineWithExternalSigner({
+        payerAddress: extWallet.address,
+        signTransaction: (xdr) => signWithBrowserWallet(xdr, extWallet.address),
+      });
+      await refreshExtWalletStatus(extWallet.address);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not enable USDC trustline.");
+    } finally {
+      setPreparingWallet(false);
     }
   }
 
@@ -188,6 +321,31 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
       setPaidTx(result.hash);
       setCustomAmountTouched(false);
       await refresh(link, true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPaying(false);
+    }
+  }
+
+  async function payWithConnectedBrowserWallet() {
+    if (!link || !status || !extWallet) return;
+    const amountToPay = validatedCustomAmount();
+    if (!amountToPay) return;
+    setPaying(true);
+    setError("");
+    setPaidTx("");
+    try {
+      const result = await payWithExternalSigner({
+        payerAddress: extWallet.address,
+        link,
+        amount: amountToPay,
+        signTransaction: (xdr) => signWithBrowserWallet(xdr, extWallet.address),
+      });
+      setPaidTx(result.hash);
+      setCustomAmountTouched(false);
+      await refresh(link, true);
+      await refreshExtWalletStatus(extWallet.address);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -260,6 +418,29 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
   })();
 
   const isPayableNow = Boolean(status && status.status !== "paid" && status.status !== "expired");
+  const displayAmount = customAmount.trim() || (status ? formatTokenAmount(status.remainingStroops) : link.amount);
+  const sep0007Uri = buildSep0007PayUri(link, displayAmount);
+  const recipientIsContract = isContractAddress(link.recipient);
+
+  const extNeedsFunding = Boolean(
+    isTestnet && link.assetCode === "USDC" && extWalletStatus && !extWalletStatus.funded
+  );
+  const extNeedsTrustline = Boolean(
+    isTestnet &&
+      link.assetCode === "USDC" &&
+      extWalletStatus &&
+      extWalletStatus.funded &&
+      !extWalletStatus.hasUsdcTrustline
+  );
+  const extLowBalance = Boolean(
+    isTestnet &&
+      link.assetCode === "USDC" &&
+      extWalletStatus &&
+      extWalletStatus.funded &&
+      extWalletStatus.hasUsdcTrustline &&
+      status &&
+      extWalletStatus.usdcBalanceStroops < status.remainingStroops
+  );
 
   return (
     <div className="pay-card">
@@ -426,9 +607,9 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
         </div>
       )}
 
-      {/* Primary Web2 Passkey Smart Account checkout area */}
+      {/* Primary checkout area */}
       {isPayableNow && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div className="field">
             <label htmlFor="custom-amount">Pay custom amount</label>
             <div className="amount-input-wrap">
@@ -450,85 +631,456 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
               payments add up on-chain.
             </span>
           </div>
-          {session.authenticated && session.mode === "smart-account" && walletAddress ? (
-            <>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  padding: "10px 12px",
-                  borderRadius: 10,
-                  background: "var(--surface-subtle)",
-                  fontSize: 12.5,
-                }}
-              >
-                <span className="muted">Paying with passkey</span>
-                <span style={{ fontWeight: 500 }} className="mono">
-                  {truncateAddress(walletAddress)}
-                </span>
-              </div>
 
-              {payerBalanceStroops !== null &&
-                status &&
-                payerBalanceStroops < status.remainingStroops && (
+          {/* 3-way payment method switcher */}
+          <div className="segmented" role="tablist" aria-label="Payment method">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={method === "passkey"}
+              className={`segmented-btn${method === "passkey" ? " active" : ""}`}
+              onClick={() => {
+                setMethod("passkey");
+                setError("");
+              }}
+            >
+              Passkey
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={method === "wallet"}
+              className={`segmented-btn${method === "wallet" ? " active" : ""}`}
+              onClick={() => {
+                setMethod("wallet");
+                setError("");
+              }}
+            >
+              Browser wallet
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={method === "qr"}
+              className={`segmented-btn${method === "qr" ? " active" : ""}`}
+              onClick={() => {
+                setMethod("qr");
+                setError("");
+              }}
+            >
+              QR / Manual
+            </button>
+          </div>
+
+          {/* Tab 1: Web2 Passkey Smart Account */}
+          {method === "passkey" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {session.authenticated && session.mode === "smart-account" && walletAddress ? (
+                <>
                   <div
                     style={{
                       display: "flex",
-                      flexDirection: "column",
+                      alignItems: "center",
+                      justifyContent: "space-between",
                       gap: 8,
                       padding: "10px 12px",
                       borderRadius: 10,
                       background: "var(--surface-subtle)",
+                      fontSize: 12.5,
                     }}
                   >
-                    <span className="xs muted">
-                      Your balance is ${formatTokenAmount(payerBalanceStroops)} {link.assetCode}.
-                      Add test funds to cover this payment.
+                    <span className="muted">Paying with passkey</span>
+                    <span style={{ fontWeight: 500 }} className="mono">
+                      {truncateAddress(walletAddress)}
                     </span>
-                    <AddTestFunds
-                      address={walletAddress}
-                      className="secondary small-btn"
-                      onSuccess={async () => {
-                        await refreshPayerBalance();
-                        await refresh(link);
-                      }}
-                    />
                   </div>
-                )}
 
-              <button
-                type="button"
-                className="btn-full"
-                onClick={() => void payWithPasskeyAccount()}
-                disabled={paying}
+                  {payerBalanceStroops !== null &&
+                    status &&
+                    payerBalanceStroops < status.remainingStroops && (
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 8,
+                          padding: "10px 12px",
+                          borderRadius: 10,
+                          background: "var(--surface-subtle)",
+                        }}
+                      >
+                        <span className="xs muted">
+                          Your balance is ${formatTokenAmount(payerBalanceStroops)} {link.assetCode}.
+                          Add test funds to cover this payment.
+                        </span>
+                        <AddTestFunds
+                          address={walletAddress}
+                          className="secondary small-btn"
+                          onSuccess={async () => {
+                            await refreshPayerBalance();
+                            await refresh(link);
+                          }}
+                        />
+                      </div>
+                    )}
+
+                  <button
+                    type="button"
+                    className="btn-full"
+                    onClick={() => void payWithPasskeyAccount()}
+                    disabled={paying}
+                  >
+                    {paying
+                      ? "Confirming with passkey..."
+                      : `Pay $${displayAmount} ${link.assetCode} with passkey`}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn-full"
+                    onClick={() => void handlePasskeySignIn()}
+                    disabled={!session.ready || signingIn || creatingPasskey || !session.webAuthnSupported}
+                  >
+                    {signingIn
+                      ? "Waiting for passkey..."
+                      : `Sign in with passkey to pay $${displayAmount}`}
+                  </button>
+
+                  {!showCreatePasskey ? (
+                    <button
+                      type="button"
+                      className="secondary btn-full"
+                      onClick={() => {
+                        setShowCreatePasskey(true);
+                        setError("");
+                      }}
+                      disabled={!session.ready || !session.webAuthnSupported}
+                    >
+                      Create instant passkey wallet
+                    </button>
+                  ) : (
+                    <form
+                      onSubmit={(e) => void handleCreatePasskey(e)}
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 10,
+                        padding: 14,
+                        borderRadius: 12,
+                        background: "var(--surface-subtle)",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        <span className="small" style={{ fontWeight: 500 }}>
+                          New passkey wallet
+                        </span>
+                        <button
+                          type="button"
+                          className="ghost xs-btn"
+                          style={{ padding: "2px 6px", fontSize: 11 }}
+                          onClick={() => setShowCreatePasskey(false)}
+                          disabled={creatingPasskey}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="checkout-email">Email</label>
+                        <input
+                          id="checkout-email"
+                          type="email"
+                          placeholder="you@example.com"
+                          value={signupEmail}
+                          onChange={(e) => setSignupEmail(e.target.value)}
+                          required
+                          disabled={creatingPasskey}
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="checkout-name">Display name (optional)</label>
+                        <input
+                          id="checkout-name"
+                          type="text"
+                          placeholder="Your name"
+                          value={signupName}
+                          onChange={(e) => setSignupName(e.target.value)}
+                          disabled={creatingPasskey}
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        className="btn-full"
+                        disabled={creatingPasskey || !signupEmail.trim()}
+                      >
+                        {creatingPasskey
+                          ? signupProgress || "Creating wallet..."
+                          : "Create & continue"}
+                      </button>
+                    </form>
+                  )}
+
+                  <p className="xs muted" style={{ textAlign: "center", margin: 0 }}>
+                    No browser extension or gas required. Uses FaceID, TouchID, or device passkey.
+                  </p>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Tab 2: Any Stellar browser or web wallet */}
+          {method === "wallet" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {!extWallet ? (
+                <>
+                  <p className="xs muted" style={{ margin: 0, lineHeight: 1.55 }}>
+                    Connect Freighter, xBull, Albedo, LOBSTR, Rabet, Hana, Klever, MetaMask, or
+                    any Stellar browser or web wallet.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn-full"
+                    onClick={() => void handleConnectBrowserWallet()}
+                    disabled={connectingWallet}
+                  >
+                    {connectingWallet ? "Opening wallets..." : "Connect wallet"}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      padding: "10px 12px",
+                      borderRadius: 10,
+                      background: "var(--surface-subtle)",
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 500, color: "var(--ink)" }}>
+                        {extWallet.walletName}
+                      </div>
+                      <div className="xs muted mono">
+                        {truncateAddress(extWallet.address)}
+                        {extWalletStatus && extWalletStatus.hasUsdcTrustline && link.assetCode === "USDC"
+                          ? ` · $${formatTokenAmount(extWalletStatus.usdcBalanceStroops)} USDC`
+                          : ""}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="ghost xs-btn"
+                        style={{ padding: "4px 8px", fontSize: 11.5 }}
+                        onClick={() => void handleConnectBrowserWallet()}
+                        disabled={connectingWallet || paying || preparingWallet}
+                      >
+                        Switch
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost xs-btn"
+                        style={{ padding: "4px 8px", fontSize: 11.5 }}
+                        onClick={() => void handleDisconnectBrowserWallet()}
+                        disabled={paying || preparingWallet}
+                      >
+                        Disconnect
+                      </button>
+                    </div>
+                  </div>
+
+                  {extNeedsFunding && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                        padding: "10px 12px",
+                        borderRadius: 10,
+                        background: "var(--surface-subtle)",
+                      }}
+                    >
+                      <span className="xs muted">
+                        This testnet wallet is not funded yet. Fund testnet XLM to pay fees and
+                        enable USDC.
+                      </span>
+                      <button
+                        type="button"
+                        className="secondary small-btn"
+                        onClick={() => void handleFundExtWalletXlm()}
+                        disabled={preparingWallet}
+                      >
+                        {preparingWallet ? "Funding XLM..." : "Fund testnet XLM"}
+                      </button>
+                    </div>
+                  )}
+
+                  {extNeedsTrustline && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                        padding: "10px 12px",
+                        borderRadius: 10,
+                        background: "var(--surface-subtle)",
+                      }}
+                    >
+                      <span className="xs muted">
+                        Enable Circle Testnet USDC on this account before sending payment.
+                      </span>
+                      <button
+                        type="button"
+                        className="secondary small-btn"
+                        onClick={() => void handleEnableExtWalletUsdc()}
+                        disabled={preparingWallet}
+                      >
+                        {preparingWallet ? "Waiting for signature..." : "Enable USDC trustline"}
+                      </button>
+                    </div>
+                  )}
+
+                  {extLowBalance && extWalletStatus && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                        padding: "10px 12px",
+                        borderRadius: 10,
+                        background: "var(--surface-subtle)",
+                      }}
+                    >
+                      <span className="xs muted">
+                        Your balance is ${formatTokenAmount(extWalletStatus.usdcBalanceStroops)}{" "}
+                        {link.assetCode}. Add test funds to cover this payment.
+                      </span>
+                      <AddTestFunds
+                        address={extWallet.address}
+                        className="secondary small-btn"
+                        onSuccess={async () => {
+                          await refreshExtWalletStatus(extWallet.address);
+                          await refresh(link);
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    className="btn-full"
+                    onClick={() => void payWithConnectedBrowserWallet()}
+                    disabled={paying || preparingWallet || extNeedsFunding || extNeedsTrustline}
+                  >
+                    {paying
+                      ? "Waiting for wallet signature..."
+                      : `Pay $${displayAmount} ${link.assetCode} with ${extWallet.walletName}`}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Tab 3: QR / Manual transfer */}
+          {method === "qr" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: 10,
+                  padding: 16,
+                  borderRadius: 12,
+                  background: "var(--surface-subtle)",
+                }}
               >
-                {paying
-                  ? "Confirming with passkey..."
-                  : `Pay $${customAmount.trim() || formatTokenAmount(status!.remainingStroops)} ${link.assetCode} with passkey`}
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="btn-full"
-                onClick={() => void handlePasskeySignIn()}
-                disabled={!session.ready || signingIn || !session.webAuthnSupported}
-              >
-                {signingIn
-                  ? "Waiting for passkey..."
-                  : `Sign in with passkey to pay $${customAmount.trim() || formatTokenAmount(status!.remainingStroops)}`}
-              </button>
-              <p className="xs muted" style={{ textAlign: "center", margin: 0 }}>
-                New to Linkd?{" "}
-                <Link href="/login" style={{ textDecoration: "underline" }}>
-                  Create a passkey account
-                </Link>
-                . No wallet extension or gas needed.
-              </p>
-            </>
+                <div
+                  style={{
+                    background: "#fff",
+                    padding: 10,
+                    borderRadius: 10,
+                    lineHeight: 0,
+                  }}
+                >
+                  <QrCode
+                    value={sep0007Uri || link.recipient}
+                    size={168}
+                    alt={sep0007Uri ? "SEP-0007 payment QR code" : "Recipient contract QR code"}
+                  />
+                </div>
+                {sep0007Uri ? (
+                  <a
+                    href={sep0007Uri}
+                    className="small"
+                    style={{ textDecoration: "underline", fontWeight: 500 }}
+                  >
+                    Open in wallet app
+                  </a>
+                ) : (
+                  <p className="xs muted" style={{ textAlign: "center", margin: 0, lineHeight: 1.5 }}>
+                    {recipientIsContract
+                      ? "Smart account (C...) links are best paid with Passkey or Browser wallet above, which invoke the Soroban USDC contract automatically with your reference memo."
+                      : "Scan with any Stellar wallet app and include the exact memo below."}
+                  </p>
+                )}
+              </div>
+
+              <div className="receipt-box" style={{ margin: 0 }}>
+                <div className="receipt-row">
+                  <span className="receipt-k">Recipient</span>
+                  <span className="receipt-v">
+                    <span className="mono receipt-val-text" title={link.recipient}>
+                      {truncateAddress(link.recipient)}
+                    </span>
+                    <button
+                      type="button"
+                      className="ghost xs-btn"
+                      style={{ padding: "2px 6px", fontSize: 11, flexShrink: 0 }}
+                      onClick={() => void copyText("qr-recipient", link.recipient)}
+                    >
+                      {copiedField === "qr-recipient" ? "Copied" : "Copy"}
+                    </button>
+                  </span>
+                </div>
+                <div className="receipt-row">
+                  <span className="receipt-k">Amount</span>
+                  <span className="receipt-v">
+                    <span className="mono tabular">
+                      {displayAmount} {link.assetCode}
+                    </span>
+                    <button
+                      type="button"
+                      className="ghost xs-btn"
+                      style={{ padding: "2px 6px", fontSize: 11, flexShrink: 0 }}
+                      onClick={() => void copyText("qr-amount", displayAmount)}
+                    >
+                      {copiedField === "qr-amount" ? "Copied" : "Copy"}
+                    </button>
+                  </span>
+                </div>
+                <div className="receipt-row">
+                  <span className="receipt-k">Memo (required)</span>
+                  <span className="receipt-v">
+                    <span className="mono receipt-val-text" title={link.paymentId}>
+                      {link.paymentId}
+                    </span>
+                    <button
+                      type="button"
+                      className="ghost xs-btn"
+                      style={{ padding: "2px 6px", fontSize: 11, flexShrink: 0 }}
+                      onClick={() => void copyText("qr-memo", link.paymentId)}
+                    >
+                      {copiedField === "qr-memo" ? "Copied" : "Copy"}
+                    </button>
+                  </span>
+                </div>
+              </div>
+            </div>
           )}
 
           {/* Collapsible developer testnet fallback */}
@@ -560,7 +1112,7 @@ export default function PayLink({ paymentId }: { paymentId: string }) {
               >
                 {paying
                   ? "Submitting..."
-                  : `Pay $${customAmount.trim() || formatTokenAmount(status!.remainingStroops)} ${link.assetCode}`}
+                  : `Pay $${displayAmount} ${link.assetCode}`}
               </button>
             </div>
           </details>

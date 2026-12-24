@@ -71,7 +71,7 @@ Product invariants (also codified in [`rules.md`](./rules.md)):
 | Facilitator (testnet) | OpenZeppelin channels facilitator `https://channels.openzeppelin.com/x402/testnet` (needs a free `OZ_API_KEY` the *operator* generates) |
 | Facilitator (reference) | `stellar/x402-stellar` on GitHub |
 | Client signing | Agent signs Soroban authorization entries; facilitator submits. The client never hands its secret key to a server |
-| Human wallets | Native Stellar Smart Accounts (`smart-account-kit` v0.11.1 + OpenZeppelin Soroban Smart Accounts v0.8.0, WASM `c514d35e...`, WebAuthn Verifier `CC7EKIHQ...`) with device passkeys and fee-sponsored transactions via `/api/smart-account/relay` (zero-secret Friendbot sponsor on testnet; optional `SMART_ACCOUNT_RELAYER_URL` / `OZ_API_KEY`). No browser extensions in the UI. A collapsible testnet demo-signer fallback stays available on `/pay/[id]` for judges |
+| Human wallets | Creator workspace `/app`: native Stellar Smart Accounts (`smart-account-kit` v0.11.1 + OpenZeppelin Soroban Smart Accounts v0.8.0, WASM `c514d35e...`, WebAuthn Verifier `CC7EKIHQ...`) with device passkeys and fee-sponsored transactions via `/api/smart-account/relay` (zero-secret Friendbot sponsor on testnet; optional `SMART_ACCOUNT_RELAYER_URL` / `OZ_API_KEY`). Checkout `/pay/[id]`: Passkey Smart Accounts (with inline create), any Stellar browser/web wallet via `@creit.tech/stellar-wallets-kit` v2, QR/manual transfer (SEP-0007 for `G...`), and a collapsible testnet demo-signer fallback for judges |
 | Horizon / SDK quirks | Horizon payment records do not carry the memo (fetch the transaction record by hash). In `@stellar/stellar-sdk` v13, `page.next` is always a function, so paginate while `page.records.length === limit` |
 
 Validate mainnet facilitator reliability before claiming mainnet support.
@@ -131,10 +131,14 @@ apps/web/              Next.js 15 (App Router), Geist only app-wide,
                                           create link + QR/share), Links ledger, Agents x402
                                           studio, Activity, Profile (Winkfold Alan Turing
                                           doodle avatar), and Settings (dark mode + defaults).
-                       - /pay/[id]        Stateless Web2 checkout page (URL fragment
-                                          params), in-page Passkey Smart Account checkout,
-                                          collapsible testnet demo-signer fallback, live
-                                          Horizon + Soroban RPC status derivation.
+                       - /pay/[id]        Stateless checkout page (URL fragment or short-link
+                                          metadata), 3-way payment switcher: Passkey Smart Account
+                                          (default, with inline instant account creation), Browser
+                                          wallet (`@creit.tech/stellar-wallets-kit` v2: Freighter,
+                                          xBull, Albedo, LOBSTR, Rabet, Hana, Klever, MetaMask, etc.),
+                                          and QR/manual transfer (SEP-0007 for `G...`), plus
+                                          collapsible testnet demo-signer fallback and live Horizon +
+                                          Soroban RPC status derivation.
                        - /api/smart-account/relay Fee-sponsoring relayer proxy
                                           (custom relayer, OZ Channels, or zero-secret
                                           Friendbot-funded testnet sponsor).

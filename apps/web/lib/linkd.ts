@@ -508,6 +508,166 @@ export async function deriveLinkStatusFromChain(p: LinkParams) {
   return deriveStatus(link, payments);
 }
 
+export function isTestnetNetwork(): boolean {
+  return process.env.NEXT_PUBLIC_STELLAR_NETWORK !== "stellar:pubnet";
+}
+
+async function pollSorobanTx(hash: string): Promise<{ hash: string }> {
+  // Wait briefly for ledger inclusion so refresh sees the payment immediately.
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    try {
+      const res = await fetch(RPC_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "getTransaction",
+          params: { hash },
+        }),
+      });
+      const json = (await res.json()) as { result?: { status?: string } };
+      if (json.result?.status === "SUCCESS") {
+        return { hash };
+      }
+      if (json.result?.status === "FAILED") {
+        throw new Error(`Soroban transfer failed on-chain (${hash})`);
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message.includes("failed on-chain")) throw e;
+    }
+  }
+  return { hash };
+}
+
+export interface ClassicWalletStatus {
+  funded: boolean;
+  hasUsdcTrustline: boolean;
+  usdcBalanceStroops: bigint;
+  xlmBalance: string;
+}
+
+/** Load funding, USDC trustline, and balances for a classic G... wallet. */
+export async function getClassicWalletStatus(address: string): Promise<ClassicWalletStatus> {
+  try {
+    const account = await horizon.loadAccount(address);
+    const xlm = account.balances.find((b) => b.asset_type === "native");
+    const usdc = account.balances.find(
+      (b) =>
+        "asset_code" in b &&
+        b.asset_code === "USDC" &&
+        "asset_issuer" in b &&
+        b.asset_issuer === TESTNET_USDC_ISSUER
+    );
+    return {
+      funded: true,
+      hasUsdcTrustline: Boolean(usdc),
+      usdcBalanceStroops: usdc ? parseTokenAmount(usdc.balance) : 0n,
+      xlmBalance: xlm ? xlm.balance : "0",
+    };
+  } catch {
+    return {
+      funded: false,
+      hasUsdcTrustline: false,
+      usdcBalanceStroops: 0n,
+      xlmBalance: "0",
+    };
+  }
+}
+
+/** Enable a Circle USDC trustline on a classic G... wallet via an external signer. */
+export async function addUsdcTrustlineWithExternalSigner(params: {
+  payerAddress: string;
+  signTransaction: (unsignedXdr: string) => Promise<string>;
+}): Promise<{ hash: string }> {
+  const account = await horizon.loadAccount(params.payerAddress);
+  const tx = new TransactionBuilder(account, {
+    fee: BASE_FEE,
+    networkPassphrase: NETWORK_PASSPHRASE,
+  })
+    .addOperation(
+      Operation.changeTrust({
+        asset: new Asset("USDC", TESTNET_USDC_ISSUER),
+        limit: "1000000",
+      })
+    )
+    .setTimeout(120)
+    .build();
+
+  const signedXdr = await params.signTransaction(tx.toXDR());
+  const signedTx = TransactionBuilder.fromXDR(signedXdr, NETWORK_PASSPHRASE);
+  const res = await horizon.submitTransaction(signedTx);
+  return { hash: res.hash };
+}
+
+/**
+ * Pay a link using any external wallet signer (Stellar browser or web wallets).
+ * Supports both Soroban Smart Account (C...) and classic (G...) recipients.
+ */
+export async function payWithExternalSigner(params: {
+  payerAddress: string;
+  link: LinkParams;
+  amount: string;
+  signTransaction: (unsignedXdr: string) => Promise<string>;
+}): Promise<{ hash: string }> {
+  const payAmount = params.amount.trim();
+
+  if (isContractAddress(params.link.recipient)) {
+    const tokenContractId = resolveLinkTokenContract(params.link);
+    const tokenContract = new Contract(tokenContractId);
+    const account = await sorobanRpc.getAccount(params.payerAddress);
+    const amountStroops = parseTokenAmount(payAmount);
+
+    const tx = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: NETWORK_PASSPHRASE,
+    })
+      .addOperation(
+        tokenContract.call(
+          "transfer",
+          new Address(params.payerAddress).toScVal(),
+          new Address(params.link.recipient).toScVal(),
+          nativeToScVal(amountStroops, { type: "i128" })
+        )
+      )
+      .addMemo(Memo.text(params.link.paymentId))
+      .setTimeout(120)
+      .build();
+
+    const prepared = await sorobanRpc.prepareTransaction(tx);
+    const signedXdr = await params.signTransaction(prepared.toXDR());
+    const signedTx = TransactionBuilder.fromXDR(signedXdr, NETWORK_PASSPHRASE);
+    const sendRes = await sorobanRpc.sendTransaction(signedTx);
+    if (sendRes.status === "ERROR" || sendRes.status === "TRY_AGAIN_LATER") {
+      throw new Error(`Soroban transfer rejected (${sendRes.status})`);
+    }
+    return pollSorobanTx(sendRes.hash);
+  }
+
+  const asset = resolveLinkAsset(params.link);
+  const account = await horizon.loadAccount(params.payerAddress);
+  const tx = new TransactionBuilder(account, {
+    fee: BASE_FEE,
+    networkPassphrase: NETWORK_PASSPHRASE,
+  })
+    .addOperation(
+      Operation.payment({
+        destination: params.link.recipient,
+        asset,
+        amount: payAmount,
+      })
+    )
+    .addMemo(Memo.text(params.link.paymentId))
+    .setTimeout(120)
+    .build();
+
+  const signedXdr = await params.signTransaction(tx.toXDR());
+  const signedTx = TransactionBuilder.fromXDR(signedXdr, NETWORK_PASSPHRASE);
+  const res = await horizon.submitTransaction(signedTx);
+  return { hash: res.hash };
+}
+
 /**
  * Pay a link from the browser with a **testnet-only demo secret** (G... keypair).
  * The secret is used in-memory to sign and is never sent anywhere.
@@ -549,32 +709,7 @@ export async function payWithDemoSecret(params: {
     if (sendRes.status === "ERROR" || sendRes.status === "TRY_AGAIN_LATER") {
       throw new Error(`Soroban transfer rejected (${sendRes.status})`);
     }
-    // Wait briefly for ledger inclusion so refresh sees the payment immediately.
-    for (let i = 0; i < 20; i++) {
-      await new Promise((r) => setTimeout(r, 1000));
-      try {
-        const res = await fetch(RPC_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "getTransaction",
-            params: { hash: sendRes.hash },
-          }),
-        });
-        const json = (await res.json()) as { result?: { status?: string } };
-        if (json.result?.status === "SUCCESS") {
-          return { hash: sendRes.hash };
-        }
-        if (json.result?.status === "FAILED") {
-          throw new Error(`Soroban transfer failed on-chain (${sendRes.hash})`);
-        }
-      } catch (e) {
-        if (e instanceof Error && e.message.includes("failed on-chain")) throw e;
-      }
-    }
-    return { hash: sendRes.hash };
+    return pollSorobanTx(sendRes.hash);
   }
 
   const asset = resolveLinkAsset(params.link);

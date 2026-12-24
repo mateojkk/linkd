@@ -8,6 +8,7 @@
     "start": "next start"
   },
   "dependencies": {
+    "@creit.tech/stellar-wallets-kit": "^2.8.0",
     "@linkd/core": "*",
     "@stellar/stellar-sdk": "^17.4.0",
     "@winkfold/avatars": "^2.2.0",
