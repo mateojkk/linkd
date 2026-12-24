@@ -4,6 +4,10 @@ import {
   readCurrentWasmHash,
   recoverBirthFromStellar,
 } from "@/lib/smart-account-births";
+import {
+  checkRelayRateLimit,
+  validateIndexerProxySegments,
+} from "@/lib/relay-policy";
 import { httpsRequestIpv4, sorobanRpcCall } from "@/lib/stellar-https";
 
 export const dynamic = "force-dynamic";
@@ -42,9 +46,21 @@ async function getLatestLedger(rpcUrl: string): Promise<number> {
 }
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ path?: string[] }> }
 ) {
+  const clientKey =
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    request.headers.get("x-real-ip")?.trim() ||
+    "local";
+  const rate = checkRelayRateLimit(`indexer:${clientKey}`, 60, 60_000);
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: "Too many indexer requests. Try again shortly." },
+      { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
+    );
+  }
+
   const { path: segments = [] } = await context.params;
   const subPath = segments.join("/");
   const cfg = getConfig();
@@ -125,17 +141,13 @@ export async function GET(
     }
   }
 
-  // Proxy other read endpoints (/api/contract/:id, /api/lookup-address/:addr, /api/stats)
-  // to Mercury over IPv4 HTTPS.
-  if (
-    segments[0] === "api" &&
-    (segments[1] === "contract" ||
-      segments[1] === "lookup-address" ||
-      segments[1] === "stats")
-  ) {
+  // Proxy strictly allowlisted read endpoints (/api/contract/:id,
+  // /api/lookup-address/:addr, /api/stats) to Mercury over IPv4 HTTPS.
+  const safeProxyPath = validateIndexerProxySegments(segments);
+  if (safeProxyPath) {
     try {
       const upstream = await httpsRequestIpv4(
-        `${cfg.mercuryBaseUrl}/${subPath}`,
+        `${cfg.mercuryBaseUrl}/${safeProxyPath}`,
         {
           headers: { Accept: "application/json" },
           timeoutMs: 12000,

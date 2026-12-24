@@ -340,22 +340,140 @@ export async function defaultFetchHumanPayments(
 }
 
 /**
- * Verify a facilitator settlement tx hash directly against Stellar Horizon.
- * Returns { verifiedOnChain, createdAt } when the tx exists and succeeded.
+ * Extract the Linkd payment link ID from an x402 onAfterSettle callback context.
+ * Supports both unified `/pay/:id` URLs and legacy `/links/:id/agent-resource`.
  */
-export async function defaultVerifySettlementTx(txHash, horizonUrl) {
+export function extractLinkIdFromSettlementContext(ctx) {
+  const candidates = [
+    ctx?.transportContext?.request?.path,
+    ctx?.transportContext?.request?.originalUrl,
+    ctx?.paymentPayload?.resource?.url,
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const str = String(raw);
+    const agentMatch = str.match(/\/links\/([^/?#]+)\/agent-resource/);
+    if (agentMatch?.[1]) return decodeURIComponent(agentMatch[1]);
+    const payMatch = str.match(/\/pay\/([^/?#]+)/);
+    if (payMatch?.[1]) return decodeURIComponent(payMatch[1]);
+  }
+  return null;
+}
+
+/**
+ * Verify a facilitator settlement tx hash directly against Stellar Horizon
+ * and (when `link` is provided) confirm recipient, asset, and amount on-chain.
+ */
+export async function defaultVerifySettlementTx(
+  txHash,
+  horizonUrl,
+  link = null,
+  rpcUrl = DEFAULT_RPC_TESTNET,
+  network = "stellar:testnet"
+) {
   if (!txHash) return { verifiedOnChain: false, createdAt: null };
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const res = await fetch(`${horizonUrl}/transactions/${txHash}`);
       if (res.ok) {
         const tx = await res.json();
-        return {
-          verifiedOnChain: Boolean(tx.successful),
-          createdAt: tx.created_at
-            ? Math.floor(new Date(tx.created_at).getTime() / 1000)
-            : null,
-        };
+        const createdAt = tx.created_at
+          ? Math.floor(new Date(tx.created_at).getTime() / 1000)
+          : null;
+        if (!tx.successful) {
+          return { verifiedOnChain: false, createdAt };
+        }
+        if (!link) {
+          return { verifiedOnChain: true, createdAt };
+        }
+
+        const expectedAmount = BigInt(link.amountStroops);
+        const expectedRecipient = String(link.recipient);
+        const expectedAsset = String(link.assetCode || "USDC");
+        const expectedIssuer = link.assetIssuer ? String(link.assetIssuer) : null;
+
+        // 1. Check classic Horizon operations for matching payment.
+        try {
+          const opsRes = await fetch(`${horizonUrl}/transactions/${txHash}/operations?limit=100`);
+          if (opsRes.ok) {
+            const opsJson = await opsRes.json();
+            const records = opsJson?._embedded?.records || [];
+            let paidStroops = 0n;
+            for (const op of records) {
+              if (
+                op.type === "payment" ||
+                op.type === "path_payment_strict_receive" ||
+                op.type === "path_payment_strict_send"
+              ) {
+                if (op.to !== expectedRecipient) continue;
+                if (op.asset_code !== expectedAsset) continue;
+                if (expectedIssuer && op.asset_issuer !== expectedIssuer) continue;
+                paidStroops += parseTokenAmount(String(op.amount));
+              }
+            }
+            if (paidStroops >= expectedAmount) {
+              return { verifiedOnChain: true, createdAt };
+            }
+          }
+        } catch {
+          // Fall through to Soroban SAC transfer check.
+        }
+
+        // 2. Check Soroban SAC transfer events in the tx's ledger (x402 ExactStellarScheme).
+        try {
+          const ledgerSeq = Number(tx.ledger);
+          if (Number.isSafeInteger(ledgerSeq) && ledgerSeq > 0) {
+            const passphrase = String(network).includes("pubnet")
+              ? Networks.PUBLIC
+              : Networks.TESTNET;
+            const tokenContract =
+              expectedAsset === "USDC" &&
+              (!expectedIssuer || expectedIssuer === DEFAULT_USDC_TESTNET_ISSUER)
+                ? DEFAULT_USDC_TESTNET_CONTRACT
+                : expectedIssuer
+                  ? new Asset(expectedAsset, expectedIssuer).contractId(passphrase)
+                  : null;
+            if (tokenContract) {
+              const server = new rpc.Server(rpcUrl);
+              const transferTopic = xdr.ScVal.scvSymbol("transfer").toXDR("base64");
+              const toTopic = new Address(expectedRecipient).toScVal().toXDR("base64");
+              const evRes = await server.getEvents({
+                startLedger: ledgerSeq,
+                endLedger: ledgerSeq + 1,
+                filters: [
+                  {
+                    type: "contract",
+                    contractIds: [tokenContract],
+                    topics: [[transferTopic, "*", toTopic, "*"]],
+                  },
+                  {
+                    type: "contract",
+                    contractIds: [tokenContract],
+                    topics: [[transferTopic, "*", toTopic]],
+                  },
+                ],
+                limit: 100,
+              });
+              let paidStroops = 0n;
+              for (const ev of evRes.events || []) {
+                if (ev.txHash !== txHash) continue;
+                try {
+                  const amt = extractTransferAmount(scValToNative(ev.value));
+                  if (amt && amt > 0n) paidStroops += amt;
+                } catch {
+                  // skip undecodable event
+                }
+              }
+              if (paidStroops >= expectedAmount) {
+                return { verifiedOnChain: true, createdAt };
+              }
+            }
+          }
+        } catch {
+          // Fall through to retry/fail closed.
+        }
+
+        return { verifiedOnChain: false, createdAt };
       }
     } catch {
       // retry briefly for ledger propagation
@@ -402,7 +520,7 @@ export function createApp(options = {}) {
     ((link) => defaultFetchHumanPayments(link, horizonUrl, rpcUrl, network, allowanceContractId));
   const verifySettlementTx =
     options.verifySettlementTx ||
-    ((txHash) => defaultVerifySettlementTx(txHash, horizonUrl));
+    ((txHash, link) => defaultVerifySettlementTx(txHash, horizonUrl, link, rpcUrl, network));
   const fetchAllowance =
     options.fetchAllowance ||
     ((payer, agent, token) =>
@@ -465,7 +583,74 @@ export function createApp(options = {}) {
   const links = new Map(); // id -> PaymentLink
   const routeMiddlewares = new Map(); // id -> Express middleware
   const agentSettlements = new Map(); // id -> [{ txHash, amountStroops, createdAt, verifiedOnChain }]
+  const verifiedTxCache = new Map(); // `${linkId}:${txHash}` -> { createdAt }
   const inFlightSingleUse = new Set(); // id currently settling (prevents single-use race)
+  const createRateBuckets = new Map(); // clientIp -> number[]
+  const rateLimitPerMinute = Number(options.rateLimitPerMinute || 30);
+
+  function checkCreateRateLimit(req) {
+    const fwd = req.headers["x-forwarded-for"];
+    const key =
+      (typeof fwd === "string" && fwd.split(",")[0]?.trim()) ||
+      req.socket?.remoteAddress ||
+      "local";
+    const nowMs = Date.now();
+    const cutoff = nowMs - 60_000;
+    const prev = (createRateBuckets.get(key) || []).filter((t) => t > cutoff);
+    if (prev.length >= rateLimitPerMinute) {
+      createRateBuckets.set(key, prev);
+      return false;
+    }
+    prev.push(nowMs);
+    if (createRateBuckets.size > 2000) createRateBuckets.clear();
+    createRateBuckets.set(key, prev);
+    return true;
+  }
+
+  function hydrateLinkRecord(item, receiptList = []) {
+    if (!item || !item.id || links.has(item.id)) return links.get(item.id) || null;
+    try {
+      const restored = {
+        ...item,
+        amountStroops: BigInt(item.amountStroops),
+      };
+      registerLink(restored);
+      if (Array.isArray(receiptList) && receiptList.length > 0) {
+        const hydrated = [];
+        for (const rec of receiptList) {
+          if (!rec || !rec.txHash) continue;
+          // Never blindly trust persisted verifiedOnChain booleans from storage;
+          // deriveLinkStatus re-verifies every loaded tx hash on-chain.
+          hydrated.push({
+            txHash: String(rec.txHash),
+            amountStroops: BigInt(rec.amountStroops || "0"),
+            createdAt: Number(rec.createdAt || 0),
+            verifiedOnChain: false,
+          });
+        }
+        if (hydrated.length > 0) {
+          agentSettlements.set(restored.id, hydrated);
+        }
+      }
+      return restored;
+    } catch {
+      return null;
+    }
+  }
+
+  async function resolveLink(id) {
+    if (!id) return null;
+    const cached = links.get(id);
+    if (cached) return cached;
+    if (typeof store.findById !== "function") return null;
+    try {
+      const found = await store.findById(id);
+      if (!found || !found.link) return null;
+      return hydrateLinkRecord(found.link, found.receipts);
+    } catch {
+      return null;
+    }
+  }
 
   let hydratePromise = null;
   function ensureHydrated() {
@@ -473,53 +658,11 @@ export function createApp(options = {}) {
       hydratePromise = (async () => {
         const snapshot = await store.load();
         for (const item of snapshot.links) {
-          if (!item || !item.id || links.has(item.id)) continue;
-          try {
-            const restored = {
-              ...item,
-              amountStroops: BigInt(item.amountStroops),
-            };
-            registerLink(restored);
-          } catch {
-            // Skip malformed legacy metadata entries.
-          }
-        }
-        for (const [linkId, list] of Object.entries(snapshot.receipts || {})) {
-          if (!Array.isArray(list)) continue;
-          const hydrated = [];
-          for (const rec of list) {
-            if (!rec || !rec.txHash) continue;
-            hydrated.push({
-              txHash: String(rec.txHash),
-              amountStroops: BigInt(rec.amountStroops || "0"),
-              createdAt: Number(rec.createdAt || 0),
-              verifiedOnChain: Boolean(rec.verifiedOnChain),
-            });
-          }
-          if (hydrated.length > 0) {
-            agentSettlements.set(linkId, hydrated);
-          }
+          hydrateLinkRecord(item, (snapshot.receipts || {})[item?.id]);
         }
       })();
     }
     return hydratePromise;
-  }
-
-  function persistMetadata() {
-    const serialLinks = Array.from(links.values()).map((l) => ({
-      ...l,
-      amountStroops: l.amountStroops.toString(),
-    }));
-    const serialReceipts = {};
-    for (const [id, list] of agentSettlements.entries()) {
-      serialReceipts[id] = list.map((r) => ({
-        txHash: r.txHash,
-        amountStroops: r.amountStroops.toString(),
-        createdAt: r.createdAt,
-        verifiedOnChain: r.verifiedOnChain,
-      }));
-    }
-    return store.save({ links: serialLinks, receipts: serialReceipts });
   }
 
   app.use(async (_req, _res, next) => {
@@ -544,13 +687,17 @@ export function createApp(options = {}) {
     const agent = [];
     for (const p of hints) {
       if (p.txHash && seenHashes.has(p.txHash)) continue;
-      // Re-verify persisted tx-hash hints that came from disk (or are unverified).
-      let ok = Boolean(p.verifiedOnChain);
-      let createdAt = p.createdAt;
+      const cacheKey = p.txHash ? `${link.id}:${p.txHash}` : "";
+      let ok = Boolean(cacheKey && verifiedTxCache.has(cacheKey));
+      let createdAt = ok ? verifiedTxCache.get(cacheKey).createdAt : p.createdAt;
       if (p.txHash && !ok) {
-        const check = await verifySettlementTx(p.txHash);
+        const check = await verifySettlementTx(p.txHash, link);
         ok = Boolean(check.verifiedOnChain);
         if (check.createdAt) createdAt = check.createdAt;
+        if (ok) {
+          if (verifiedTxCache.size > 5000) verifiedTxCache.clear();
+          verifiedTxCache.set(cacheKey, { createdAt });
+        }
       }
       if (!ok) continue;
       agent.push({
@@ -585,11 +732,27 @@ export function createApp(options = {}) {
     });
   });
 
-  app.get("/links", (req, res) => {
-    const recipient = req.query.recipient ? String(req.query.recipient).trim() : null;
+  app.get("/links", async (req, res) => {
+    const recipient = req.query.recipient ? String(req.query.recipient).trim() : "";
+    if (!recipient || !isValidStellarAddress(recipient)) {
+      return res.status(400).json({
+        error: "Valid recipient query parameter is required.",
+        code: "INVALID_REQUEST",
+      });
+    }
+    if (typeof store.findByRecipient === "function") {
+      try {
+        const rows = await store.findByRecipient(recipient);
+        for (const entry of rows) {
+          hydrateLinkRecord(entry.link, entry.receipts);
+        }
+      } catch {
+        // Keep in-memory results if store lookup fails transiently.
+      }
+    }
     const list = [];
     for (const link of links.values()) {
-      if (recipient && link.recipient !== recipient) continue;
+      if (link.recipient !== recipient) continue;
       const pub = toPublicJSON(link);
       list.push({
         ...pub,
@@ -601,6 +764,12 @@ export function createApp(options = {}) {
   });
 
   app.post("/links", async (req, res) => {
+    if (!checkCreateRateLimit(req)) {
+      return res.status(429).json({
+        error: "Too many link creation requests. Try again shortly.",
+        code: "RATE_LIMITED",
+      });
+    }
     try {
       const {
         recipient,
@@ -629,7 +798,7 @@ export function createApp(options = {}) {
         now: nowFn(),
       });
 
-      if (links.has(link.id)) {
+      if (await resolveLink(link.id)) {
         return res.status(409).json({
           error: "Link ID already exists",
           code: "LINK_ID_EXISTS",
@@ -646,8 +815,16 @@ export function createApp(options = {}) {
         });
       }
 
+      if (typeof store.upsertLink === "function") {
+        const inserted = await store.upsertLink(link);
+        if (!inserted) {
+          return res.status(409).json({
+            error: "Link ID already exists",
+            code: "LINK_ID_EXISTS",
+          });
+        }
+      }
       registerLink(link);
-      await persistMetadata();
       const pub = toPublicJSON(link);
       res.status(201).json({
         ...pub,
@@ -660,7 +837,7 @@ export function createApp(options = {}) {
   });
 
   app.get("/links/:id", async (req, res) => {
-    const link = links.get(req.params.id);
+    const link = await resolveLink(req.params.id);
     if (!link) return res.status(404).json({ error: "link not found", code: "NOT_FOUND" });
     try {
       const derivation = await deriveLinkStatus(link);
@@ -698,7 +875,7 @@ export function createApp(options = {}) {
     },
     // Step 1: Enforce link existence, expiry, and single-use BEFORE charging via x402.
     async (req, res, next) => {
-      const link = links.get(req.params.id);
+      const link = await resolveLink(req.params.id);
       if (!link) {
         return res.status(404).json({ error: "link not found", code: "NOT_FOUND" });
       }
@@ -768,7 +945,7 @@ export function createApp(options = {}) {
         });
       }
 
-      const verification = await verifySettlementTx(settleTxHash);
+      const verification = await verifySettlementTx(settleTxHash, link);
 
       if (!settleTxHash || !verification.verifiedOnChain) {
         return res.status(502).json({
@@ -784,8 +961,16 @@ export function createApp(options = {}) {
         createdAt: verification.createdAt || nowFn(),
         verifiedOnChain: true,
       };
+      verifiedTxCache.set(`${link.id}:${settleTxHash}`, { createdAt: record.createdAt });
       agentSettlements.set(link.id, [...(agentSettlements.get(link.id) || []), record]);
-      await persistMetadata();
+      if (typeof store.appendReceipt === "function") {
+        await store.appendReceipt(link.id, {
+          txHash: record.txHash,
+          amountStroops: record.amountStroops.toString(),
+          createdAt: record.createdAt,
+          verifiedOnChain: true,
+        });
+      }
 
       const derivation = await deriveLinkStatus(link);
 
@@ -874,14 +1059,14 @@ export function createApp(options = {}) {
 
   async function recordVerifiedSettlement(linkId, txHash, verifiedFromFacilitator = false) {
     await ensureHydrated();
-    const link = links.get(linkId);
+    const link = await resolveLink(linkId);
     if (!link || !txHash) return null;
     const existing = agentSettlements.get(linkId) || [];
     if (existing.some((r) => r.txHash === txHash)) return existing;
 
     const verification = verifiedFromFacilitator
       ? { verifiedOnChain: true, createdAt: nowFn() }
-      : await verifySettlementTx(txHash);
+      : await verifySettlementTx(txHash, link);
     if (!verification.verifiedOnChain) return null;
 
     const record = {
@@ -890,9 +1075,17 @@ export function createApp(options = {}) {
       createdAt: verification.createdAt || nowFn(),
       verifiedOnChain: true,
     };
+    verifiedTxCache.set(`${link.id}:${record.txHash}`, { createdAt: record.createdAt });
     const next = [...existing, record];
     agentSettlements.set(linkId, next);
-    await persistMetadata();
+    if (typeof store.appendReceipt === "function") {
+      await store.appendReceipt(linkId, {
+        txHash: record.txHash,
+        amountStroops: record.amountStroops.toString(),
+        createdAt: record.createdAt,
+        verifiedOnChain: true,
+      });
+    }
     return next;
   }
 

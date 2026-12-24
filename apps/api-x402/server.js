@@ -4,7 +4,11 @@ import "dotenv/config";
 import { paymentMiddleware, x402ResourceServer } from "@x402/express";
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { ExactStellarScheme } from "@x402/stellar/exact/server";
-import { createApp, DEFAULT_USDC_TESTNET_ISSUER } from "./app.js";
+import {
+  createApp,
+  DEFAULT_USDC_TESTNET_ISSUER,
+  extractLinkIdFromSettlementContext,
+} from "./app.js";
 
 try {
   dns.setDefaultResultOrder("ipv4first");
@@ -50,13 +54,9 @@ resourceServer.onAfterSettle(async (ctx) => {
   try {
     const txHash = ctx?.result?.transaction;
     if (!ctx?.result?.success || !txHash || !recordSettlementFn) return;
-    const resourceUrl =
-      ctx?.paymentPayload?.resource?.url ||
-      ctx?.transportContext?.request?.path ||
-      "";
-    const match = String(resourceUrl).match(/\/links\/([^/?#]+)\/agent-resource/);
-    if (match?.[1]) {
-      await recordSettlementFn(decodeURIComponent(match[1]), txHash, true);
+    const linkId = extractLinkIdFromSettlementContext(ctx);
+    if (linkId) {
+      await recordSettlementFn(linkId, txHash, true);
     }
   } catch (err) {
     console.error("[linkd-x402] failed to persist settlement hint:", err);

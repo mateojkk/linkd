@@ -336,6 +336,28 @@ export async function getEmailLinkByContract(
   return res.rows[0] ? userRowToRecord(res.rows[0]) : null;
 }
 
+function getEmailLinkByCredentialIdLocal(credentialId: string): EmailLinkRecord | null {
+  if (!credentialId) return null;
+  const target = credentialId.trim();
+  const byContract = ensureLoaded().__linkdEmailLinksByContract!;
+  for (const rec of byContract.values()) {
+    if (rec.credentialId === target) return rec;
+  }
+  return null;
+}
+
+export async function getEmailLinkByCredentialId(
+  credentialId: string
+): Promise<EmailLinkRecord | null> {
+  if (!credentialId) return null;
+  if (!isPostgresConfigured()) return getEmailLinkByCredentialIdLocal(credentialId);
+  const res = await query<UserAccountRow>(
+    `SELECT ${USER_COLUMNS} FROM user_accounts WHERE credential_id = $1 LIMIT 1`,
+    [credentialId.trim()]
+  );
+  return res.rows[0] ? userRowToRecord(res.rows[0]) : null;
+}
+
 type LinkEmailResult =
   | { ok: true; record: EmailLinkRecord }
   | {
@@ -990,22 +1012,32 @@ export async function recoverBirthFromStellar(
   return null;
 }
 
+export type UpsertPrivyResult =
+  | { ok: true; record: EmailLinkRecord }
+  | { ok: false; code: "INVALID_INPUT" | "ACCOUNT_CONFLICT"; error: string };
+
 /**
  * Upsert a Privy Email OTP user into `user_accounts` (metadata only).
- * Allows a Privy user to cleanly take over or create their profile row by
- * email without colliding with legacy passkey test rows from another domain.
+ * Strictly binds rows to `privyUserId` (`credential_id`) so one user can never
+ * overwrite or hijack another user's email or wallet address.
  */
 export async function upsertPrivyUserAccount(params: {
   email: string;
   walletAddress: string;
   privyUserId: string;
   displayName?: string;
-}): Promise<EmailLinkRecord | null> {
+}): Promise<UpsertPrivyResult> {
   const email = normalizeEmail(params.email);
-  if (!email) return null;
-
   const contractId = params.walletAddress.trim();
-  const credentialId = params.privyUserId.trim() || `privy:${contractId}`;
+  const credentialId = params.privyUserId.trim();
+  if (!email || !contractId || !credentialId) {
+    return {
+      ok: false,
+      code: "INVALID_INPUT",
+      error: "Valid email, walletAddress, and privyUserId are required.",
+    };
+  }
+
   const credentialIdHex = credentialIdToHex(credentialId);
   const cleanDisplayName =
     typeof params.displayName === "string" && params.displayName.trim().length > 0
@@ -1016,42 +1048,108 @@ export async function upsertPrivyUserAccount(params: {
     const g = ensureLoaded();
     const byEmail = g.__linkdEmailLinksByEmail!;
     const byContract = g.__linkdEmailLinksByContract!;
+
     const prevEmail = byEmail.get(email);
+    if (prevEmail && prevEmail.credentialId !== credentialId) {
+      return {
+        ok: false,
+        code: "ACCOUNT_CONFLICT",
+        error: "Email is already linked to another account.",
+      };
+    }
+
     const prevContract = byContract.get(contractId);
+    if (prevContract && prevContract.credentialId !== credentialId) {
+      return {
+        ok: false,
+        code: "ACCOUNT_CONFLICT",
+        error: "Wallet address is already linked to another account.",
+      };
+    }
+
+    const prevCred = getEmailLinkByCredentialIdLocal(credentialId);
     const now = Date.now();
     const record: EmailLinkRecord = {
       email,
       contractId,
       credentialId,
       credentialIdHex,
-      displayName: cleanDisplayName || prevContract?.displayName || prevEmail?.displayName,
-      username: prevContract?.username || prevEmail?.username,
-      bio: prevContract?.bio || prevEmail?.bio,
-      avatarColor: prevContract?.avatarColor || prevEmail?.avatarColor,
-      linkedAt: prevEmail?.linkedAt || now,
+      displayName:
+        cleanDisplayName ||
+        prevCred?.displayName ||
+        prevContract?.displayName ||
+        prevEmail?.displayName,
+      username: prevCred?.username || prevContract?.username || prevEmail?.username,
+      bio: prevCred?.bio || prevContract?.bio || prevEmail?.bio,
+      avatarColor:
+        prevCred?.avatarColor || prevContract?.avatarColor || prevEmail?.avatarColor,
+      linkedAt: prevCred?.linkedAt || prevEmail?.linkedAt || now,
       updatedAt: now,
     };
-    if (prevEmail && prevEmail.contractId !== contractId) {
-      byContract.delete(prevEmail.contractId);
+
+    if (prevCred && prevCred.email !== email) byEmail.delete(prevCred.email);
+    if (prevCred && prevCred.contractId !== contractId) {
+      byContract.delete(prevCred.contractId);
     }
     byEmail.set(email, record);
     byContract.set(contractId, record);
     persistStore();
-    return record;
+    return { ok: true, record };
   }
 
-  const res = await query<UserAccountRow>(
-    `INSERT INTO user_accounts
-       (email, contract_id, credential_id, credential_id_hex, display_name)
-     VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (email) DO UPDATE SET
-       contract_id = EXCLUDED.contract_id,
-       credential_id = EXCLUDED.credential_id,
-       credential_id_hex = EXCLUDED.credential_id_hex,
-       display_name = COALESCE(EXCLUDED.display_name, user_accounts.display_name),
-       updated_at = NOW()
-     RETURNING ${USER_COLUMNS}`,
-    [email, contractId, credentialId, credentialIdHex, cleanDisplayName || null]
-  );
-  return res.rows[0] ? userRowToRecord(res.rows[0]) : null;
+  const [existingEmail, existingContract, existingCred] = await Promise.all([
+    getEmailLinkByEmail(email),
+    getEmailLinkByContract(contractId),
+    getEmailLinkByCredentialId(credentialId),
+  ]);
+
+  if (existingEmail && existingEmail.credentialId !== credentialId) {
+    return {
+      ok: false,
+      code: "ACCOUNT_CONFLICT",
+      error: "Email is already linked to another account.",
+    };
+  }
+  if (existingContract && existingContract.credentialId !== credentialId) {
+    return {
+      ok: false,
+      code: "ACCOUNT_CONFLICT",
+      error: "Wallet address is already linked to another account.",
+    };
+  }
+
+  try {
+    if (existingCred) {
+      const res = await query<UserAccountRow>(
+        `UPDATE user_accounts
+            SET email = $2,
+                contract_id = $3,
+                credential_id_hex = $4,
+                display_name = COALESCE($5, display_name),
+                updated_at = NOW()
+          WHERE credential_id = $1
+          RETURNING ${USER_COLUMNS}`,
+        [credentialId, email, contractId, credentialIdHex, cleanDisplayName || null]
+      );
+      return { ok: true, record: userRowToRecord(res.rows[0]) };
+    }
+
+    const res = await query<UserAccountRow>(
+      `INSERT INTO user_accounts
+         (email, contract_id, credential_id, credential_id_hex, display_name)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING ${USER_COLUMNS}`,
+      [email, contractId, credentialId, credentialIdHex, cleanDisplayName || null]
+    );
+    return { ok: true, record: userRowToRecord(res.rows[0]) };
+  } catch (err) {
+    if ((err as { code?: string }).code === "23505") {
+      return {
+        ok: false,
+        code: "ACCOUNT_CONFLICT",
+        error: "Email or wallet address is already linked to another account.",
+      };
+    }
+    throw err;
+  }
 }

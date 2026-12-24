@@ -3,6 +3,7 @@ import { validateRelayOrigin } from "@/lib/relay-policy";
 import { getSessionSecret, verifySessionValue } from "@/lib/session-cookie";
 import {
   getEmailLinkByContract,
+  getEmailLinkByCredentialId,
   updateUserProfile,
 } from "@/lib/smart-account-births";
 
@@ -20,26 +21,32 @@ function readCookie(cookieHeader: string | null, name: string): string | null {
   return null;
 }
 
-async function getAuthenticatedContract(request: Request): Promise<string | null> {
+async function getAuthenticatedRecord(request: Request) {
   const secret = getSessionSecret();
-  if (!secret) return null;
+  if (!secret) return { authenticated: false as const, sub: null, rec: null };
   const token = readCookie(request.headers.get("cookie"), "linkd_party");
   const session = await verifySessionValue(token, secret);
-  if (!session || (session.mode !== "privy" && session.mode !== "smart-account")) return null;
-  return session.sub;
+  if (!session || (session.mode !== "privy" && session.mode !== "smart-account")) {
+    return { authenticated: false as const, sub: null, rec: null };
+  }
+  const rec =
+    session.mode === "privy" && session.sub.startsWith("did:privy:")
+      ? await getEmailLinkByCredentialId(session.sub)
+      : await getEmailLinkByContract(session.sub);
+  return { authenticated: true as const, sub: session.sub, rec };
 }
 
 export async function GET(request: Request) {
-  const contractId = await getAuthenticatedContract(request);
-  if (!contractId) {
+  const auth = await getAuthenticatedRecord(request);
+  if (!auth.authenticated || !auth.sub) {
     return NextResponse.json({ ok: false, error: "Not authenticated." }, { status: 401 });
   }
-  const rec = await getEmailLinkByContract(contractId);
+  const rec = auth.rec;
   if (!rec) {
     return NextResponse.json({
       ok: true,
       profile: {
-        contractId,
+        contractId: auth.sub,
         email: null,
         displayName: null,
         username: null,
@@ -71,9 +78,15 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ ok: false, error: originCheck.error }, { status: 403 });
   }
 
-  const contractId = await getAuthenticatedContract(request);
-  if (!contractId) {
+  const auth = await getAuthenticatedRecord(request);
+  if (!auth.authenticated || !auth.sub) {
     return NextResponse.json({ ok: false, error: "Not authenticated." }, { status: 401 });
+  }
+  if (!auth.rec) {
+    return NextResponse.json(
+      { ok: false, code: "NOT_FOUND", error: "Account profile not found. Link your email first." },
+      { status: 404 }
+    );
   }
 
   let body: {
@@ -88,7 +101,7 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ ok: false, error: "Invalid JSON body." }, { status: 400 });
   }
 
-  const result = await updateUserProfile(contractId, {
+  const result = await updateUserProfile(auth.rec.contractId, {
     displayName: body.displayName,
     username: body.username,
     bio: body.bio,

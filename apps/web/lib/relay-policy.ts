@@ -234,6 +234,35 @@ export function validateRelayHostFunction(
   };
 }
 
+const CONTRACT_ID_RE = /^C[A-Z2-7]{55}$/;
+const STELLAR_ADDR_RE = /^[GC][A-Z2-7]{55}$/;
+
+/**
+ * Strictly validate upstream Mercury Smart Account indexer proxy segments
+ * so path traversal ("..") and arbitrary upstream routes are rejected.
+ */
+export function validateIndexerProxySegments(segments: string[]): string | null {
+  if (!Array.isArray(segments) || segments[0] !== "api") return null;
+  if (segments.length === 2 && segments[1] === "stats") {
+    return "api/stats";
+  }
+  if (
+    segments.length === 3 &&
+    segments[1] === "contract" &&
+    CONTRACT_ID_RE.test(segments[2])
+  ) {
+    return `api/contract/${segments[2]}`;
+  }
+  if (
+    segments.length === 3 &&
+    segments[1] === "lookup-address" &&
+    STELLAR_ADDR_RE.test(segments[2])
+  ) {
+    return `api/lookup-address/${segments[2]}`;
+  }
+  return null;
+}
+
 /**
  * Sliding-window per-client rate limiter (in-memory, bounded key count).
  */

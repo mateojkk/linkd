@@ -7,6 +7,7 @@ import {
   listPaymentLinksByRecipient,
   paymentLinkRowToPublic,
 } from "@/lib/db";
+import { checkRelayRateLimit, validateRelayOrigin } from "@/lib/relay-policy";
 import { getSessionSecret, verifySessionValue } from "@/lib/session-cookie";
 
 export const dynamic = "force-dynamic";
@@ -29,12 +30,16 @@ function readCookie(cookieHeader: string | null, name: string): string | null {
 }
 
 async function requireAuthIfConfigured(request: Request): Promise<boolean> {
-  if (process.env.LINKD_REQUIRE_AUTH !== "1") return true;
+  const mustAuth =
+    process.env.LINKD_REQUIRE_AUTH === "1" ||
+    (process.env.NODE_ENV === "production" &&
+      Boolean(process.env.NEXT_PUBLIC_PRIVY_APP_ID?.trim()));
+  if (!mustAuth) return true;
   const secret = getSessionSecret();
   if (!secret) return false;
   const token = readCookie(request.headers.get("cookie"), "linkd_party");
   const session = await verifySessionValue(token, secret);
-  return Boolean(session);
+  return Boolean(session && (session.mode === "privy" || session.mode === "smart-account"));
 }
 
 /**
@@ -93,6 +98,27 @@ export async function GET(request: Request) {
  * in Postgres so clean short URLs resolve across devices.
  */
 export async function POST(request: Request) {
+  const originCheck = validateRelayOrigin(
+    request.headers.get("origin"),
+    request.url,
+    process.env.ALLOWED_RELAY_ORIGINS
+  );
+  if (!originCheck.ok) {
+    return NextResponse.json({ error: originCheck.error }, { status: 403 });
+  }
+
+  const clientKey =
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    request.headers.get("x-real-ip")?.trim() ||
+    "local";
+  const rate = checkRelayRateLimit(`links-create:${clientKey}`, 30, 60_000);
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: "Too many link creation requests. Try again shortly." },
+      { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
+    );
+  }
+
   if (!(await requireAuthIfConfigured(request))) {
     return NextResponse.json({ error: "Not authenticated." }, { status: 401 });
   }

@@ -25,20 +25,15 @@ function SplitShell({ children }: { children: ReactNode }) {
 
 function PrivyLoginForm() {
   const router = useRouter();
+  const session = useLinkdSession();
   const { ready, authenticated } = usePrivy();
   const { sendCode, loginWithCode } = useLoginWithEmail({
-    onComplete: () => {
-      router.replace("/app");
-    },
     onError: (err) => {
       setError(typeof err === "string" ? err : "Could not sign in. Please try again.");
       setLoading(false);
     },
   });
   const { loginWithPasskey } = useLoginWithPasskey({
-    onComplete: () => {
-      router.replace("/app");
-    },
     onError: (err) => {
       setError(
         typeof err === "string"
@@ -57,10 +52,10 @@ function PrivyLoginForm() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (ready && authenticated) {
+    if (ready && authenticated && session.sessionSynced) {
       router.replace("/app");
     }
-  }, [ready, authenticated, router]);
+  }, [ready, authenticated, session.sessionSynced, router]);
 
   async function handleSendCode() {
     const clean = email.trim();

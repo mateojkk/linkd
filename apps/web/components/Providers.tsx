@@ -25,7 +25,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { PrivyProvider, useMfaEnrollment, usePrivy } from "@privy-io/react-auth";
+import {
+  getIdentityToken,
+  PrivyProvider,
+  useMfaEnrollment,
+  usePrivy,
+} from "@privy-io/react-auth";
 import { useCreateWallet, useSignRawHash } from "@privy-io/react-auth/extended-chains";
 import { WinkfoldProvider } from "@winkfold/avatars";
 import {
@@ -52,6 +57,8 @@ export interface LinkdSession {
   mode: "privy" | "preview";
   ready: boolean;
   authenticated: boolean;
+  /** True once the server-side httpOnly session cookie is synced (always true in preview). */
+  sessionSynced: boolean;
   userKey: string | null;
   userLabel: string | null;
   email: string | null;
@@ -77,6 +84,7 @@ const LinkdSessionContext = createContext<LinkdSession>({
   mode: "preview",
   ready: false,
   authenticated: false,
+  sessionSynced: false,
   userKey: null,
   userLabel: null,
   email: null,
@@ -194,6 +202,7 @@ function DemoProvider({ children }: { children: ReactNode }) {
       mode: "preview",
       ready,
       authenticated: userLabel !== null,
+      sessionSynced: userLabel !== null,
       userKey,
       userLabel,
       email: userLabel && userLabel.includes("@") ? userLabel : null,
@@ -236,6 +245,7 @@ function PrivySessionBridge({ children }: { children: ReactNode }) {
   const { showMfaEnrollmentModal } = useMfaEnrollment();
 
   const [createdWalletAddress, setCreatedWalletAddress] = useState<string | null>(null);
+  const [sessionSynced, setSessionSynced] = useState(false);
   const [displayName, setDisplayName] = useState<string | null>(null);
   const [username, setUsername] = useState<string | null>(null);
   const [avatar, setAvatar] = useState<UserAvatarData | null>(null);
@@ -289,6 +299,7 @@ function PrivySessionBridge({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!authenticated) {
       setCreatedWalletAddress(null);
+      setSessionSynced(false);
       provisionStartedRef.current = null;
       syncedCookieRef.current = null;
     }
@@ -326,12 +337,22 @@ function PrivySessionBridge({ children }: { children: ReactNode }) {
           syncedCookieRef.current = null;
           return;
         }
+        let idToken: string | null = null;
+        try {
+          idToken = await getIdentityToken();
+        } catch {
+          idToken = null;
+        }
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        };
+        if (idToken) {
+          headers["X-Privy-Id-Token"] = idToken;
+        }
         const res = await fetch("/api/auth/privy", {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
+          headers,
           body: JSON.stringify({
             email: email || undefined,
             walletAddress: walletAddress || undefined,
@@ -341,6 +362,7 @@ function PrivySessionBridge({ children }: { children: ReactNode }) {
           syncedCookieRef.current = null;
           return;
         }
+        setSessionSynced(true);
         if (walletAddress && userKey) {
           const profRes = await fetch("/api/profile").catch(() => null);
           if (profRes && profRes.ok) {
@@ -465,6 +487,7 @@ function PrivySessionBridge({ children }: { children: ReactNode }) {
       mode: "privy",
       ready,
       authenticated,
+      sessionSynced,
       userKey,
       userLabel,
       email,
@@ -485,6 +508,7 @@ function PrivySessionBridge({ children }: { children: ReactNode }) {
     [
       ready,
       authenticated,
+      sessionSynced,
       userKey,
       userLabel,
       email,

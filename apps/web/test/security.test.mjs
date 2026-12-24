@@ -6,6 +6,7 @@ import {
   DEFAULT_ALLOWANCE_CONTRACT_ID,
   DEFAULT_ALLOWED_TOKEN_CONTRACTS,
   checkRelayRateLimit,
+  validateIndexerProxySegments,
   validateRelayHostFunction,
   validateRelayOrigin,
 } from "../lib/relay-policy.ts";
@@ -412,5 +413,28 @@ describe("link-events verification and durable reconciliation", () => {
     });
     assert.ok(delta);
     assert.equal(delta.amountStroops, 120_000_000n);
+  });
+});
+
+describe("indexer proxy segment validation", () => {
+  it("accepts only allowlisted stats, contract, and lookup-address paths", () => {
+    const cAddr = "CB2N45S2CVWCIMVCHIT45HALTHIPYBNK3Z4W5ULU2PKH2NOPAKK2O2O7";
+    const gAddr = "GDVV77NP53MYYSDTRBUVHQKCBPYWY4ZNYYSRISMKDC6CEC4YPT6UVJZO";
+
+    assert.equal(validateIndexerProxySegments(["api", "stats"]), "api/stats");
+    assert.equal(
+      validateIndexerProxySegments(["api", "contract", cAddr]),
+      `api/contract/${cAddr}`
+    );
+    assert.equal(
+      validateIndexerProxySegments(["api", "lookup-address", gAddr]),
+      `api/lookup-address/${gAddr}`
+    );
+
+    assert.equal(validateIndexerProxySegments(["api", "contract", ".."]), null);
+    assert.equal(validateIndexerProxySegments(["api", "contract", cAddr, "extra"]), null);
+    assert.equal(validateIndexerProxySegments(["api", "lookup-address", "not-an-address"]), null);
+    assert.equal(validateIndexerProxySegments(["api", "stats", "extra"]), null);
+    assert.equal(validateIndexerProxySegments(["admin", "stats"]), null);
   });
 });

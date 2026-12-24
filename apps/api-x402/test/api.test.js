@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
-import { createApp } from "../app.js";
+import { createApp, extractLinkIdFromSettlementContext } from "../app.js";
 
 const RECIPIENT = "GDVV77NP53MYYSDTRBUVHQKCBPYWY4ZNYYSRISMKDC6CEC4YPT6UVJZO";
 
@@ -508,6 +508,170 @@ describe("api-x402 lifecycle and verification", () => {
       assert.equal(agentRes.status, 402);
     } finally {
       await srv.close();
+    }
+  });
+
+  it("extracts link IDs from both /pay/:id and /links/:id/agent-resource settlement contexts", () => {
+    assert.equal(
+      extractLinkIdFromSettlementContext({
+        paymentPayload: { resource: { url: "https://trylinkd.vercel.app/pay/ld_aaaa1111bbbb2222" } },
+      }),
+      "ld_aaaa1111bbbb2222"
+    );
+    assert.equal(
+      extractLinkIdFromSettlementContext({
+        paymentPayload: { resource: { url: "https://trylinkd-x402.vercel.app/links/ld_cccc3333dddd4444/agent-resource" } },
+      }),
+      "ld_cccc3333dddd4444"
+    );
+    assert.equal(
+      extractLinkIdFromSettlementContext({
+        transportContext: { request: { path: "/links/ld_eeee5555ffff6666/agent-resource" } },
+        paymentPayload: { resource: { url: "https://trylinkd.vercel.app/something-else" } },
+      }),
+      "ld_eeee5555ffff6666"
+    );
+    assert.equal(extractLinkIdFromSettlementContext({}), null);
+  });
+
+  it("requires valid recipient query parameter on GET /links", async () => {
+    const { app } = createApp({
+      fetchHumanPayments: async () => [],
+      verifySettlementTx: async () => ({ verifiedOnChain: true, createdAt: 1_700_000_000 }),
+      createPaymentMiddleware: mockPaymentMiddleware,
+    });
+    const srv = await startTestServer(app);
+    try {
+      const createRes = await fetch(`${srv.baseUrl}/links`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recipient: RECIPIENT, amount: "3", paymentId: "ld_7777888899990000" }),
+      });
+      assert.equal(createRes.status, 201);
+
+      const dumpRes = await fetch(`${srv.baseUrl}/links`);
+      assert.equal(dumpRes.status, 400);
+
+      const scopedRes = await fetch(`${srv.baseUrl}/links?recipient=${RECIPIENT}`);
+      assert.equal(scopedRes.status, 200);
+      const scopedBody = await scopedRes.json();
+      assert.equal(scopedBody.links.length, 1);
+      assert.equal(scopedBody.links[0].paymentId, "ld_7777888899990000");
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("re-verifies persisted settlement receipts on reload instead of trusting stored verifiedOnChain", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "linkd-reverify-"));
+    const storagePath = path.join(tmpDir, "links.json");
+    let verifyCalls = 0;
+    try {
+      await fs.writeFile(
+        storagePath,
+        JSON.stringify({
+          links: [
+            {
+              id: "ld_abababababababab",
+              paymentId: "ld_abababababababab",
+              recipient: RECIPIENT,
+              assetCode: "USDC",
+              assetIssuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+              amountStroops: "50000000",
+              description: "Forged receipt test",
+              expiresAt: null,
+              singleUse: true,
+              createdBy: null,
+              createdAt: 1_700_000_000,
+            },
+          ],
+          receipts: {
+            ld_abababababababab: [
+              {
+                txHash: "tx_forged_db_hint",
+                amountStroops: "50000000",
+                createdAt: 1_700_000_010,
+                verifiedOnChain: true,
+              },
+            ],
+          },
+        }),
+        "utf8"
+      );
+
+      const { app } = createApp({
+        storagePath,
+        fetchHumanPayments: async () => [],
+        verifySettlementTx: async (txHash) => {
+          verifyCalls++;
+          return { verifiedOnChain: txHash !== "tx_forged_db_hint", createdAt: 1_700_000_010 };
+        },
+        createPaymentMiddleware: mockPaymentMiddleware,
+      });
+      const srv = await startTestServer(app);
+      try {
+        const res = await fetch(`${srv.baseUrl}/links/ld_abababababababab`);
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.ok(verifyCalls >= 1);
+        assert.equal(body.status, "unpaid");
+      } finally {
+        await srv.close();
+      }
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves externally inserted links via store.findById on cache miss", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "linkd-miss-"));
+    const storagePath = path.join(tmpDir, "links.json");
+    try {
+      const { app } = createApp({
+        storagePath,
+        fetchHumanPayments: async () => [],
+        verifySettlementTx: async () => ({ verifiedOnChain: true, createdAt: 1_700_000_000 }),
+        createPaymentMiddleware: mockPaymentMiddleware,
+      });
+      const srv = await startTestServer(app);
+      try {
+        // Trigger initial empty hydration
+        assert.equal((await fetch(`${srv.baseUrl}/links/ld_fedcba9876543210`)).status, 404);
+
+        // Simulate web app writing a new link directly to shared Postgres/storage
+        await fs.writeFile(
+          storagePath,
+          JSON.stringify({
+            links: [
+              {
+                id: "ld_fedcba9876543210",
+                paymentId: "ld_fedcba9876543210",
+                recipient: RECIPIENT,
+                assetCode: "USDC",
+                assetIssuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+                amountStroops: "20000000",
+                description: "Created on web",
+                expiresAt: null,
+                singleUse: true,
+                createdBy: null,
+                createdAt: 1_700_000_000,
+              },
+            ],
+            receipts: {},
+          }),
+          "utf8"
+        );
+
+        const res = await fetch(`${srv.baseUrl}/links/ld_fedcba9876543210`);
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.equal(body.description, "Created on web");
+        assert.equal(body.amount, "2");
+      } finally {
+        await srv.close();
+      }
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
 });

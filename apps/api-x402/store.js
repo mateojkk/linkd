@@ -98,37 +98,111 @@ function createPostgresStore(connectionString) {
     return schemaReady;
   }
 
+  function rowToLinkAndReceipts(row) {
+    const link = {
+      id: row.id,
+      paymentId: row.payment_id,
+      recipient: row.recipient,
+      assetCode: row.asset_code,
+      assetIssuer: row.asset_issuer,
+      amountStroops: String(row.amount_stroops),
+      description: row.description,
+      expiresAt: row.expires_at === null ? null : Number(row.expires_at),
+      singleUse: Boolean(row.single_use),
+      createdBy: row.created_by,
+      createdAt: Number(row.created_at),
+    };
+    const receipts = Array.isArray(row.agent_settlement_tx_hashes)
+      ? row.agent_settlement_tx_hashes
+      : [];
+    return { link, receipts };
+  }
+
+  const LINK_SELECT_COLS = `id, payment_id, recipient, asset_code, asset_issuer,
+    amount_stroops, description, expires_at, single_use,
+    created_by, created_at, agent_settlement_tx_hashes`;
+
   return {
     async load() {
       await ensureSchema();
-      const res = await getPool().query(
-        `SELECT id, payment_id, recipient, asset_code, asset_issuer,
-                amount_stroops, description, expires_at, single_use,
-                created_by, created_at, agent_settlement_tx_hashes
-           FROM payment_links`
-      );
+      const res = await getPool().query(`SELECT ${LINK_SELECT_COLS} FROM payment_links`);
       const links = [];
       const receipts = {};
       for (const row of res.rows) {
-        links.push({
-          id: row.id,
-          paymentId: row.payment_id,
-          recipient: row.recipient,
-          assetCode: row.asset_code,
-          assetIssuer: row.asset_issuer,
-          amountStroops: String(row.amount_stroops),
-          description: row.description,
-          expiresAt: row.expires_at === null ? null : Number(row.expires_at),
-          singleUse: Boolean(row.single_use),
-          createdBy: row.created_by,
-          createdAt: Number(row.created_at),
-        });
-        const hints = Array.isArray(row.agent_settlement_tx_hashes)
-          ? row.agent_settlement_tx_hashes
-          : [];
-        if (hints.length > 0) receipts[row.id] = hints;
+        const mapped = rowToLinkAndReceipts(row);
+        links.push(mapped.link);
+        if (mapped.receipts.length > 0) receipts[row.id] = mapped.receipts;
       }
       return { links, receipts };
+    },
+
+    async findById(id) {
+      await ensureSchema();
+      const res = await getPool().query(
+        `SELECT ${LINK_SELECT_COLS} FROM payment_links
+          WHERE id = $1 OR payment_id = $1
+          LIMIT 1`,
+        [id]
+      );
+      if (!res.rows[0]) return null;
+      return rowToLinkAndReceipts(res.rows[0]);
+    },
+
+    async findByRecipient(recipient) {
+      await ensureSchema();
+      const res = await getPool().query(
+        `SELECT ${LINK_SELECT_COLS} FROM payment_links
+          WHERE recipient = $1
+          ORDER BY created_at DESC
+          LIMIT 200`,
+        [recipient]
+      );
+      return res.rows.map(rowToLinkAndReceipts);
+    },
+
+    async upsertLink(link) {
+      await ensureSchema();
+      const res = await getPool().query(
+        `INSERT INTO payment_links
+           (id, payment_id, recipient, asset_code, asset_issuer,
+            amount_stroops, description, expires_at, single_use,
+            created_by, created_at, agent_settlement_tx_hashes)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, '[]'::jsonb)
+         ON CONFLICT (id) DO NOTHING
+         RETURNING id`,
+        [
+          link.id,
+          link.paymentId,
+          link.recipient,
+          link.assetCode || "USDC",
+          link.assetIssuer ?? null,
+          String(link.amountStroops),
+          link.description || "",
+          link.expiresAt ?? null,
+          link.singleUse !== false,
+          link.createdBy ?? null,
+          Number(link.createdAt || 0),
+        ]
+      );
+      return res.rowCount > 0;
+    },
+
+    async appendReceipt(linkId, receipt) {
+      await ensureSchema();
+      const res = await getPool().query(
+        `SELECT agent_settlement_tx_hashes FROM payment_links WHERE id = $1 LIMIT 1`,
+        [linkId]
+      );
+      if (!res.rows[0]) return;
+      const existing = Array.isArray(res.rows[0].agent_settlement_tx_hashes)
+        ? res.rows[0].agent_settlement_tx_hashes
+        : [];
+      if (existing.some((r) => r && r.txHash === receipt.txHash)) return;
+      const next = [...existing, receipt];
+      await getPool().query(
+        `UPDATE payment_links SET agent_settlement_tx_hashes = $2::jsonb WHERE id = $1`,
+        [linkId, JSON.stringify(next)]
+      );
     },
 
     async save(snapshot) {
@@ -185,6 +259,18 @@ export function createMetadataStore(storagePath) {
       async load() {
         return { links: [], receipts: {} };
       },
+      async findById() {
+        return null;
+      },
+      async findByRecipient() {
+        return [];
+      },
+      async upsertLink() {
+        return true;
+      },
+      async appendReceipt() {
+        // No-op when persistence is disabled.
+      },
       async save() {
         // No-op when persistence is disabled (default for offline tests).
       },
@@ -198,36 +284,80 @@ export function createMetadataStore(storagePath) {
 
   let writeQueue = Promise.resolve();
 
+  async function readFileSnapshot() {
+    try {
+      const raw = await fs.readFile(storagePath, "utf8");
+      const parsed = JSON.parse(raw);
+      return {
+        links: Array.isArray(parsed.links) ? parsed.links : [],
+        receipts:
+          parsed.receipts && typeof parsed.receipts === "object" ? parsed.receipts : {},
+      };
+    } catch {
+      return { links: [], receipts: {} };
+    }
+  }
+
+  async function writeFileSnapshot(snapshot) {
+    const payload = JSON.stringify(snapshot, null, 2);
+    const next = writeQueue
+      .catch(() => undefined)
+      .then(async () => {
+        await fs.mkdir(path.dirname(storagePath), { recursive: true });
+        const tmpPath = `${storagePath}.tmp`;
+        await fs.writeFile(tmpPath, payload, "utf8");
+        await fs.rename(tmpPath, storagePath);
+      });
+    writeQueue = next.catch(() => undefined);
+    return next;
+  }
+
   return {
     async load() {
-      try {
-        const raw = await fs.readFile(storagePath, "utf8");
-        const parsed = JSON.parse(raw);
-        return {
-          links: Array.isArray(parsed.links) ? parsed.links : [],
-          receipts:
-            parsed.receipts && typeof parsed.receipts === "object" ? parsed.receipts : {},
-        };
-      } catch (err) {
-        if (err && err.code === "ENOENT") {
-          return { links: [], receipts: {} };
-        }
-        return { links: [], receipts: {} };
-      }
+      return readFileSnapshot();
+    },
+
+    async findById(id) {
+      const snap = await readFileSnapshot();
+      const found = snap.links.find((l) => l && (l.id === id || l.paymentId === id));
+      if (!found) return null;
+      return {
+        link: found,
+        receipts: Array.isArray(snap.receipts[found.id]) ? snap.receipts[found.id] : [],
+      };
+    },
+
+    async findByRecipient(recipient) {
+      const snap = await readFileSnapshot();
+      return snap.links
+        .filter((l) => l && l.recipient === recipient)
+        .map((l) => ({
+          link: l,
+          receipts: Array.isArray(snap.receipts[l.id]) ? snap.receipts[l.id] : [],
+        }));
+    },
+
+    async upsertLink(link) {
+      const snap = await readFileSnapshot();
+      if (snap.links.some((l) => l && l.id === link.id)) return false;
+      snap.links.push({
+        ...link,
+        amountStroops: String(link.amountStroops),
+      });
+      await writeFileSnapshot(snap);
+      return true;
+    },
+
+    async appendReceipt(linkId, receipt) {
+      const snap = await readFileSnapshot();
+      const list = Array.isArray(snap.receipts[linkId]) ? snap.receipts[linkId] : [];
+      if (list.some((r) => r && r.txHash === receipt.txHash)) return;
+      snap.receipts[linkId] = [...list, receipt];
+      await writeFileSnapshot(snap);
     },
 
     async save(snapshot) {
-      const payload = JSON.stringify(snapshot, null, 2);
-      const next = writeQueue
-        .catch(() => undefined)
-        .then(async () => {
-          await fs.mkdir(path.dirname(storagePath), { recursive: true });
-          const tmpPath = `${storagePath}.tmp`;
-          await fs.writeFile(tmpPath, payload, "utf8");
-          await fs.rename(tmpPath, storagePath);
-        });
-      writeQueue = next.catch(() => undefined);
-      return next;
+      return writeFileSnapshot(snapshot);
     },
   };
 }

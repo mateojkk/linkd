@@ -7,6 +7,7 @@ import {
 import { getSessionSecret, verifySessionValue } from "@/lib/session-cookie";
 import {
   getEmailLinkByContract,
+  getEmailLinkByCredentialId,
   linkEmailToPasskey,
   normalizeEmail,
   readCurrentWasmHash,
@@ -83,6 +84,11 @@ export async function GET(request: Request) {
   const rawEmail = url.searchParams.get("email");
   const rawContract = url.searchParams.get("contractId");
 
+  const found =
+    session.mode === "privy" && session.sub.startsWith("did:privy:")
+      ? await getEmailLinkByCredentialId(session.sub)
+      : await getEmailLinkByContract(session.sub);
+
   if (rawContract) {
     const contractId = rawContract.trim();
     if (!CONTRACT_ADDRESS_RE.test(contractId)) {
@@ -91,15 +97,15 @@ export async function GET(request: Request) {
         { status: 400 }
       );
     }
-    if (contractId !== session.sub) {
+    const ownerContract =
+      session.mode === "smart-account" ? session.sub : found?.contractId || null;
+    if (!ownerContract || contractId !== ownerContract) {
       return NextResponse.json(
         { ok: false, error: "Forbidden: cannot look up another account." },
         { status: 403 }
       );
     }
   }
-
-  const found = await getEmailLinkByContract(session.sub);
 
   if (rawEmail) {
     const email = normalizeEmail(rawEmail);

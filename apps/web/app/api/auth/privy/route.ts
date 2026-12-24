@@ -34,9 +34,48 @@ async function fetchJwks(appId: string): Promise<Record<string, unknown>> {
   throw lastError instanceof Error ? lastError : new Error("JWKS fetch failed");
 }
 
+function extractFromLinkedAccounts(raw: unknown): {
+  email: string | null;
+  walletAddress: string | null;
+} {
+  let accounts: unknown[] = [];
+  if (Array.isArray(raw)) {
+    accounts = raw;
+  } else if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) accounts = parsed;
+    } catch {
+      accounts = [];
+    }
+  }
+  let email: string | null = null;
+  let walletAddress: string | null = null;
+  for (const item of accounts) {
+    if (!item || typeof item !== "object") continue;
+    const acc = item as Record<string, unknown>;
+    if (acc.type === "email" && typeof acc.address === "string" && !email) {
+      email = normalizeEmail(acc.address);
+    }
+    if (
+      acc.type === "wallet" &&
+      acc.chain_type === "stellar" &&
+      typeof acc.address === "string" &&
+      STELLAR_ADDRESS_RE.test(acc.address.trim()) &&
+      !walletAddress
+    ) {
+      walletAddress = acc.address.trim();
+    }
+  }
+  return { email, walletAddress };
+}
+
 /**
  * Exchange a verified Privy ES256 access token for Linkd's HMAC-signed
  * `linkd_party` httpOnly gate cookie and sync metadata in Postgres.
+ *
+ * Security invariant: session cookie `sub` is ALWAYS the verified Privy JWT
+ * subject (`did:privy:...`), never an untrusted address from the request body.
  */
 export async function POST(request: Request) {
   const appId = process.env.NEXT_PUBLIC_PRIVY_APP_ID?.trim();
@@ -89,33 +128,61 @@ export async function POST(request: Request) {
       throw new Error("Token has no subject");
     }
 
-    const walletAddress =
+    // Prefer verified linked_accounts from an optional signed Privy identity token.
+    let verifiedEmail: string | null = null;
+    let verifiedWallet: string | null = null;
+    const idToken = request.headers.get("x-privy-id-token")?.trim() || "";
+    if (idToken) {
+      try {
+        const { payload: idPayload } = await jose.jwtVerify(idToken, jwkSet, {
+          algorithms: ["ES256"],
+          audience: appId,
+          issuer: "privy.io",
+        });
+        if (idPayload.sub === userId) {
+          const extracted = extractFromLinkedAccounts(idPayload.linked_accounts);
+          verifiedEmail = extracted.email;
+          verifiedWallet = extracted.walletAddress;
+        }
+      } catch {
+        // Ignore invalid optional id token; fall through using verified access token sub.
+      }
+    }
+
+    const bodyWallet =
       typeof body.walletAddress === "string" &&
       STELLAR_ADDRESS_RE.test(body.walletAddress.trim())
         ? body.walletAddress.trim()
         : null;
-    const email = body.email ? normalizeEmail(body.email) : null;
+    const bodyEmail = body.email ? normalizeEmail(body.email) : null;
+    const walletAddress = verifiedWallet || bodyWallet;
+    const email = verifiedEmail || bodyEmail;
     const displayName =
-      typeof body.displayName === "string" && body.displayName.trim()
+      typeof body.displayName === "string" && body.displayName.trim().length > 0
         ? body.displayName.trim().slice(0, 60)
         : undefined;
 
     if (email && walletAddress) {
-      try {
-        await upsertPrivyUserAccount({
-          email,
-          walletAddress,
-          privyUserId: userId,
-          displayName,
-        });
-      } catch (dbErr) {
+      const upsert = await upsertPrivyUserAccount({
+        email,
+        walletAddress,
+        privyUserId: userId,
+        displayName,
+      }).catch((dbErr) => {
         console.error("[linkd auth] profile upsert warning", {
           message: dbErr instanceof Error ? dbErr.message : String(dbErr),
         });
+        return null;
+      });
+      if (upsert && !upsert.ok && upsert.code === "ACCOUNT_CONFLICT") {
+        return NextResponse.json(
+          { error: upsert.error, code: upsert.code },
+          { status: 403 }
+        );
       }
     }
 
-    const sub = walletAddress || userId;
+    const sub = userId;
     const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
     const signed = await signSessionValue({ sub, mode: "privy", exp }, secret);
 

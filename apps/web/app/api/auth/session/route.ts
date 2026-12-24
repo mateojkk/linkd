@@ -10,7 +10,11 @@ import {
   scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
-import { DEFAULT_ACCEPTED_WASM_HASHES } from "@/lib/relay-policy";
+import {
+  DEFAULT_ACCEPTED_WASM_HASHES,
+  checkRelayRateLimit,
+  validateRelayOrigin,
+} from "@/lib/relay-policy";
 import {
   base64UrlToBytes,
   bytesToBase64Url,
@@ -256,7 +260,29 @@ export async function GET() {
  * 2. A clearly labelled preview session (only when LINKD_REQUIRE_AUTH !== "1").
  */
 export async function POST(request: Request) {
-  const strictAuth = process.env.LINKD_REQUIRE_AUTH === "1";
+  const ip =
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    request.headers.get("x-real-ip")?.trim() ||
+    "local";
+  const rate = checkRelayRateLimit(`auth-session:${ip}`, 20, 60_000);
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: "Too many sign-in attempts. Try again shortly." },
+      { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
+    );
+  }
+
+  const originCheck = validateRelayOrigin(
+    request.headers.get("origin"),
+    request.url,
+    process.env.ALLOWED_RELAY_ORIGINS
+  );
+  if (!originCheck.ok) {
+    return NextResponse.json({ error: originCheck.error }, { status: 403 });
+  }
+
+  const strictAuth =
+    process.env.LINKD_REQUIRE_AUTH === "1" || process.env.NODE_ENV === "production";
   const secret = getSessionSecret();
   if (!secret) {
     return NextResponse.json(
@@ -395,7 +421,7 @@ export async function POST(request: Request) {
     { sub: contractId, mode: "smart-account", exp: nowSec + SESSION_TTL_SEC },
     secret
   );
-  const linked = await getEmailLinkByContract(contractId);
+  const linked = strictAuth ? await getEmailLinkByContract(contractId) : null;
   const res = NextResponse.json({
     ok: true,
     mode: "smart-account",
