@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import PayLink from "@/components/PayLink";
+import Checkout from "@/components/Checkout";
 import {
   getPaymentLinkByIdOrPaymentId,
   getRecipientProfile,
@@ -129,14 +129,7 @@ export default async function PayPage({ params }: { params: Promise<{ id: string
   const { id } = await params;
   const loaded = await loadInitialLink(id);
   return (
-    <div className="pay-shell">
-      <header className="pay-topbar">
-        <Link href="/" className="wordmark">
-          Linkd.
-        </Link>
-        <span className="xs muted">Stellar Testnet</span>
-      </header>
-
+    <Checkout>
       <main className="pay-container">
         <PayLink
           paymentId={id}
@@ -148,6 +141,6 @@ export default async function PayPage({ params }: { params: Promise<{ id: string
           is verified from Horizon using memo <span className="mono">{id}</span>.
         </p>
       </main>
-    </div>
+    </Checkout>
   );
 }

@@ -16,7 +16,7 @@ export default function ActivityPage() {
 
   if (!session.ready || !session.authenticated) {
     return (
-      <div className="app-wrap">
+      <div id="vc">
         <div className="loading-wrap">
           <div className="loading-dots" aria-label="Checking session">
             <span />
@@ -29,7 +29,7 @@ export default function ActivityPage() {
   }
 
   return (
-    <div className="app-wrap-medium">
+    <div id="vc">
       <section className="card">
         <div className="panel-head">
           <div>

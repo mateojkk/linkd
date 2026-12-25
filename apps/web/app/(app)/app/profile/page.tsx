@@ -111,7 +111,7 @@ export default function ProfilePage() {
 
   if (!session.ready || !session.authenticated) {
     return (
-      <div className="app-wrap">
+      <div id="vp">
         <div className="loading-wrap">
           <div className="loading-dots" aria-label="Checking session">
             <span />
@@ -127,7 +127,7 @@ export default function ProfilePage() {
   const handleDisplay = username.trim().replace(/^@+/, "");
 
   return (
-    <div className="app-wrap-narrow">
+    <div id="vp">
       <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
         {/* Identity & Avatar */}
         <section className="card">
