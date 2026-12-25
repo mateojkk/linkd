@@ -37,15 +37,7 @@ export default function ActivityPage() {
             <p className="panel-sub">Incoming and outgoing payments verified on-chain.</p>
           </div>
           {walletAddress && (
-            <div className="row" style={{ gap: 8 }}>
-              <button
-                type="button"
-                className="secondary xs-btn"
-                onClick={() => void refreshAccount(walletAddress)}
-                disabled={refreshing}
-              >
-                {refreshing ? "Syncing..." : "Refresh"}
-              </button>
+            <div className="row" style={{ gap: 8, alignItems: "center" }}>
               <a
                 className="btn secondary xs-btn"
                 href={explorerAddressUrl(walletAddress)}
@@ -54,6 +46,19 @@ export default function ActivityPage() {
               >
                 Open ledger
               </a>
+              <button
+                type="button"
+                className="secondary icon-btn"
+                aria-label="Refresh"
+                title="Refresh"
+                onClick={() => void refreshAccount(walletAddress)}
+                disabled={refreshing}
+              >
+                <svg className={refreshing ? "spin" : undefined} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                  <path d="M21 3v6h-6" />
+                </svg>
+              </button>
             </div>
           )}
         </div>

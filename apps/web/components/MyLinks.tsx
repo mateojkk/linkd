@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
 import {
   loadLinks,
   removeLink,
@@ -144,9 +143,6 @@ export default function MyLinks({ walletAddress }: { walletAddress?: string | nu
               {syncing ? "Checking..." : "Re-verify"}
             </button>
           )}
-          <Link href="/app/links" className="btn xs-btn">
-            New link
-          </Link>
         </div>
       </div>
 

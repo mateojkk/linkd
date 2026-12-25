@@ -345,3 +345,15 @@ button.secondary.small-btn{background:var(--sky1);color:var(--fg)}
 #vc .card,#vp .card,#vs .card{margin-bottom:16px}
 #vs .pg,#vp .pg{display:grid;gap:16px}
 #app .ni[aria-current]{background:var(--fg);color:var(--plain)}
+.add-funds{display:flex;flex-direction:column;gap:8px}
+.chips>.add-funds{display:contents}
+.chips .add-funds>button.solid{background:#1e2d50a8;color:#fff;border:1px solid #ffffff33;backdrop-filter:blur(10px);min-height:44px;padding:0 16px;border-radius:14px;font-size:14px}
+.chips .add-funds>.xs{align-self:center;color:#ffffffc9;font-size:11px;white-space:nowrap}
+@media(max-width:560px){.segmented:has(>.segmented-btn:nth-child(4)),.filter-tabs{display:grid;grid-template-columns:1fr 1fr;border-radius:22px}.segmented-btn,.filter-tab{white-space:nowrap;min-height:40px;padding:0 10px}}
+.filter-tabs>.filter-tab:last-child:nth-child(odd){grid-column:span 2}
+.ag .term .btn{background:#1e2d50;border:1px solid #ffffff33;color:#fff}
+.ghost.small-btn{background:transparent;color:var(--fg);border:1px solid var(--line)}
+.icon-btn{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:12px;flex:none}
+.spin{animation:spin 1s linear infinite}@keyframes spin{to{rotate:360deg}}
+#vc .panel-head{flex-wrap:nowrap}#vc .panel-head>div:first-child{min-width:0}
+#vc .panel-head .row{flex-wrap:nowrap;flex:none}.xs-btn{white-space:nowrap}
