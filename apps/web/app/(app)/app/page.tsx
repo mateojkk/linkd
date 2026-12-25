@@ -16,316 +16,141 @@ import {
 
 export default function OverviewPage() {
   const {
-    session,
-    walletAddress,
-    balances,
-    usdcBalance,
-    usdcReady,
-    activity,
-    refreshing,
-    notice,
-    error,
-    setNotice,
-    setError,
-    refreshAccount,
+    session, walletAddress, balances, usdcBalance, usdcReady, activity,
+    refreshing, notice, error, setNotice, setError, refreshAccount,
   } = useWalletAccount({ loadActivity: true, activityLimit: 5 });
-
-  const [addressCopied, setAddressCopied] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [showQr, setShowQr] = useState(false);
-
+  const [filter, setFilter] = useState<"all" | "in" | "out">("all");
   const xlmBalance = balances?.find((b) => b.code === "XLM");
+  const shown = activity.filter((tx) => filter === "all" || tx.direction === filter);
 
-  async function copyAccountId() {
+  async function copyAddress() {
     if (!walletAddress) return;
     await navigator.clipboard.writeText(walletAddress);
-    setAddressCopied(true);
-    setTimeout(() => setAddressCopied(false), 2000);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   }
 
   if (!session.ready || !session.authenticated) {
     return (
-      <div className="app-wrap">
-        <div className="loading-wrap">
-          <div className="loading-dots" aria-label="Checking session">
-            <span />
-            <span />
-            <span />
-          </div>
-        </div>
+      <div className="loading-wrap">
+        <div className="loading-dots" aria-label="Checking session"><span /><span /><span /></div>
       </div>
     );
   }
 
   return (
-    <div className="app-wrap">
-      {(session.mode === "preview" || error || notice) && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 20 }}>
-          {session.mode === "preview" && (
-            <div className="banner warn">
-              <div>
-                <strong>Preview mode.</strong>{" "}
-                <Link href="/login" style={{ textDecoration: "underline" }}>
-                  Sign in with email
-                </Link>{" "}
-                to receive and withdraw real USDC on Stellar testnet with zero extensions.
-              </div>
-            </div>
-          )}
+    <>
+      {(error || notice) && (
+        <div>
           {error && (
             <div className="banner error" role="alert">
               <span>{error}</span>
-              <button type="button" className="ghost xs-btn" onClick={() => setError("")}>
-                Dismiss
-              </button>
+              <button type="button" className="ghost xs-btn" onClick={() => setError("")}>Dismiss</button>
             </div>
           )}
           {notice && (
             <div className="banner success" role="status">
               <span>{notice}</span>
-              <button type="button" className="ghost xs-btn" onClick={() => setNotice("")}>
-                Dismiss
-              </button>
+              <button type="button" className="ghost xs-btn" onClick={() => setNotice("")}>Dismiss</button>
             </div>
           )}
         </div>
       )}
-
-      <div className="workspace-grid">
-        {/* Left: Obsidian Linkd Balance Card + Recent Activity + Quick Navigation */}
-        <div className="workspace-col">
-          <section className="wallet-card" aria-label="Linkd balance">
-            <div className="wallet-top">
-              <span className="wallet-eyebrow">Linkd balance</span>
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <span className="xs" style={{ color: "rgba(255,255,255,0.48)" }}>
-                  Testnet
-                </span>
-                {walletAddress && (
-                  <button
-                    type="button"
-                    className="on-dark xs-btn"
-                    onClick={() => void refreshAccount(walletAddress)}
-                    disabled={refreshing}
-                  >
-                    {refreshing ? "Syncing..." : "Refresh"}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {walletAddress ? (
-              <>
-                <div className="wallet-balance-block">
-                  <div className="wallet-balance-amount">
-                    ${formatBalanceDisplay(usdcBalance?.balance)}{" "}
-                    <span className="wallet-balance-unit">USDC</span>
-                  </div>
-                  <div className="wallet-meta-line">
-                    <span>
-                      {usdcReady
-                        ? "Linkd embedded wallet · Ready to receive & withdraw"
-                        : "Setting up testnet USDC..."}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="wallet-address-bar">
-                  <span className="wallet-address-text" title={walletAddress}>
-                    <span className="addr-full">{walletAddress}</span>
-                    <span className="addr-short">{truncateAddress(walletAddress)}</span>
-                  </span>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                    <button
-                      type="button"
-                      className="on-dark xs-btn"
-                      onClick={() => void copyAccountId()}
-                    >
-                      {addressCopied ? "Copied" : "Copy"}
-                    </button>
-                    <button
-                      type="button"
-                      className="on-dark xs-btn"
-                      onClick={() => setShowQr((v) => !v)}
-                      aria-expanded={showQr}
-                    >
-                      {showQr ? "Hide QR" : "QR"}
-                    </button>
-                    <a
-                      className="btn on-dark xs-btn"
-                      href={explorerAddressUrl(walletAddress)}
-                      target="_blank"
-                      rel="noreferrer"
-                      title="Verify on Stellar Expert"
-                    >
-                      Verify
-                    </a>
-                  </div>
-                </div>
-
-                <div className="wallet-actions">
-                  <AddTestFunds
-                    address={walletAddress}
-                    className="on-dark small-btn"
-                    onSuccess={() => refreshAccount(walletAddress)}
-                  />
-                  <Link href="/app/links" className="btn accent small-btn">
-                    Create link
-                  </Link>
-                </div>
-
-                {showQr && (
-                  <div className="wallet-qr-drawer">
-                    <div className="qr-frame">
-                      <QrCode value={walletAddress} size={132} alt="Account QR code" />
-                    </div>
-                    <div style={{ flex: 1, minWidth: 200 }}>
-                      <div style={{ fontWeight: 500, fontSize: 14, color: "#fff" }}>
-                        Scan to deposit directly
-                      </div>
-                      <p
-                        className="small"
-                        style={{ color: "rgba(255,255,255,0.62)", margin: "6px 0 10px" }}
-                      >
-                        For tracked invoices and automatic AI agent x402 checkout, create a link in
-                        the Links tab.
-                      </p>
-                      <button
-                        type="button"
-                        className="on-dark xs-btn"
-                        onClick={() => void copyAccountId()}
-                      >
-                        {addressCopied ? "Copied ID" : "Copy account ID"}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </>
-            ) : (
-              <div style={{ marginTop: 20 }}>
-                <div style={{ fontSize: 20, fontWeight: 500, letterSpacing: "-0.02em" }}>
-                  {session.mode === "privy"
-                    ? "Setting up your Linkd wallet..."
-                    : "Preview account"}
-                </div>
-                <p
-                  className="small"
-                  style={{ color: "rgba(255,255,255,0.62)", margin: "8px 0 0", maxWidth: 460 }}
-                >
-                  {session.mode === "privy"
-                    ? "Your non-custodial Stellar wallet is activating on Stellar testnet."
-                    : "Sign in with email to create a real non-custodial Stellar wallet."}
-                </p>
-              </div>
-            )}
-          </section>
-
-          <section className="card">
-            <div className="panel-head" style={{ marginBottom: 12 }}>
-              <div>
-                <h2 className="panel-title">Recent activity</h2>
-                <p className="panel-sub">Latest incoming and outgoing transfers on Stellar.</p>
-              </div>
-              <Link href="/app/activity" className="btn ghost xs-btn">
-                View all
-              </Link>
-            </div>
-
-            {activity.length === 0 ? (
-              <p className="small muted" style={{ margin: 0 }}>
-                No on-chain transfers yet. Add test funds or share a payment link to get started.
-              </p>
-            ) : (
-              <div className="link-list">
-                {activity.map((tx) => (
-                  <div
-                    key={`${tx.txHash}-${tx.direction}`}
-                    className="receipt-row"
-                    style={{ padding: "10px 0", borderBottom: "1px solid var(--divider)" }}
-                  >
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 13.5, fontWeight: 500 }}>
-                        {tx.direction === "in" ? "Received" : "Sent"}{" "}
-                        <span className="muted mono xs">
-                          {tx.memo ? `(${tx.memo})` : truncateAddress(tx.counterparty)}
-                        </span>
-                      </div>
-                      <div className="xs muted">
-                        {formatShortTime(tx.createdAt)} ·{" "}
-                        <a
-                          href={explorerTxUrl(tx.txHash)}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="mono"
-                          style={{ textDecoration: "underline" }}
-                        >
-                          {tx.txHash.slice(0, 10)}...
-                        </a>
-                      </div>
-                    </div>
-                    <div
-                      className="mono tabular"
-                      style={{
-                        fontWeight: 500,
-                        fontSize: 13.5,
-                        color: tx.direction === "in" ? "var(--accent-ink, #16a34a)" : "var(--ink)",
-                        flexShrink: 0,
-                      }}
-                    >
-                      {tx.direction === "in" ? "+" : "-"}
-                      {formatBalanceDisplay(tx.amount)} {tx.assetCode}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <div className="grid2">
-            <Link
-              href="/app/links"
-              className="card"
-              style={{ textDecoration: "none", display: "block" }}
-            >
-              <div className="eyebrow-mono" style={{ marginBottom: 8 }}>
-                Links
-              </div>
-              <div style={{ fontSize: 16, fontWeight: 500, marginBottom: 4 }}>
-                Create & track links
-              </div>
-              <p className="small muted" style={{ margin: 0 }}>
-                Create unified payment links and track live status verified on-chain.
-              </p>
-            </Link>
-
-            <Link
-              href="/pay-with-agent"
-              className="card"
-              style={{ textDecoration: "none", display: "block" }}
-            >
-              <div className="eyebrow-mono" style={{ marginBottom: 8 }}>
-                Guide
-              </div>
-              <div style={{ fontSize: 16, fontWeight: 500, marginBottom: 4 }}>
-                Pay with an AI agent
-              </div>
-              <p className="small muted" style={{ margin: 0 }}>
-                Share this setup guide so payers can connect Crossmint, Privy, or any Stellar x402
-                agent wallet.
-              </p>
-            </Link>
+      <div className="grid">
+        <section className="bal">
+          <p>USDC balance on testnet</p>
+          <div className="amt" id="amt">
+            {formatBalanceDisplay(usdcBalance?.balance)} <small>USDC</small>
           </div>
-        </div>
-
-        {/* Right: Non-custodial Withdraw / Send funds */}
-        <div className="workspace-col">
-          <WithdrawFunds
-            walletAddress={walletAddress}
-            usdcBalance={usdcBalance}
-            xlmBalance={xlmBalance}
-            onSuccess={() => (walletAddress ? refreshAccount(walletAddress) : undefined)}
-          />
-        </div>
+          <p className="addr">
+            {walletAddress ? truncateAddress(walletAddress) : session.mode === "privy" ? "Setting up your Linkd wallet..." : "Preview account"}
+          </p>
+          {walletAddress && (
+            <>
+              <p>{usdcReady ? "Ready to receive and withdraw." : "Setting up testnet USDC..."}</p>
+              <div className="chips">
+                <AddTestFunds address={walletAddress} className="solid" onSuccess={() => refreshAccount(walletAddress)} />
+                <button type="button" onClick={() => void copyAddress()}>{copied ? "Copied" : "Copy address"}</button>
+                <button type="button" aria-expanded={showQr} onClick={() => setShowQr((v) => !v)}>
+                  {showQr ? "Hide QR" : "Show QR"}
+                </button>
+                <a href={explorerAddressUrl(walletAddress)} target="_blank" rel="noreferrer">Stellar Expert</a>
+                <button type="button" disabled={refreshing} onClick={() => void refreshAccount(walletAddress)}>
+                  {refreshing ? "Syncing..." : "Refresh"}
+                </button>
+              </div>
+              {showQr && (
+                <div id="qr">
+                  <div className="qr-frame"><QrCode value={walletAddress} size={132} alt="Account QR code" /></div>
+                  <p>Scan to deposit directly to this account.</p>
+                </div>
+              )}
+            </>
+          )}
+          {!walletAddress && session.mode === "preview" && (
+            <p><Link href="/login" style={{ textDecoration: "underline" }}>Sign in with email</Link> to create a real non-custodial Stellar wallet.</p>
+          )}
+        </section>
+        <section className="tile cta2">
+          <h2>Get paid</h2>
+          <p>One link for people and AI agents.</p>
+          <div className="ticket">
+            <span>Your next link</span>
+            <b>/pay/ld_······</b>
+            <ol><li>Create</li><li>Share</li><li>Settle</li></ol>
+          </div>
+          <Link href="/app/links" className="go">New payment link</Link>
+        </section>
+        <section className="tile wide">
+          <div className="ah">
+            <h2>Recent activity</h2>
+            <div className="seg" id="flt">
+              {(["all", "in", "out"] as const).map((key) => (
+                <button key={key} type="button" aria-pressed={filter === key} onClick={() => setFilter(key)}>
+                  {key === "all" ? "All" : key === "in" ? "Incoming" : "Outgoing"}
+                </button>
+              ))}
+            </div>
+          </div>
+          {shown.length === 0 ? (
+            <div id="empty"><p id="etxt">No transfers yet. Add test funds to see your first one.</p></div>
+          ) : (
+            <ul id="feed">
+              {shown.map((tx) => (
+                <li key={`${tx.txHash}-${tx.direction}`}>
+                  <details>
+                    <summary>
+                      <i aria-hidden="true">{tx.direction === "in" ? "↓" : "↑"}</i>
+                      <span className="who">
+                        {tx.direction === "in" ? "Received" : "Sent"}
+                        {tx.memo && <em>{tx.memo}</em>}
+                        <small>{formatShortTime(tx.createdAt)} · {truncateAddress(tx.counterparty)}</small>
+                      </span>
+                      <b>{tx.direction === "in" ? "+" : "-"}{formatBalanceDisplay(tx.amount)} {tx.assetCode}</b>
+                    </summary>
+                    <p>
+                      <a href={explorerTxUrl(tx.txHash)} target="_blank" rel="noreferrer" className="mono">
+                        {tx.txHash}
+                      </a>
+                    </p>
+                  </details>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p style={{ marginTop: 12 }}><Link href="/app/activity" style={{ textDecoration: "underline" }}>View all activity</Link></p>
+        </section>
       </div>
-    </div>
+      <div style={{ maxWidth: 1100, marginTop: 16 }}>
+        <WithdrawFunds
+          walletAddress={walletAddress}
+          usdcBalance={usdcBalance}
+          xlmBalance={xlmBalance}
+          onSuccess={() => (walletAddress ? refreshAccount(walletAddress) : undefined)}
+        />
+      </div>
+    </>
   );
 }

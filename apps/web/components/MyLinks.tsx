@@ -144,7 +144,7 @@ export default function MyLinks({ walletAddress }: { walletAddress?: string | nu
               {syncing ? "Checking..." : "Re-verify"}
             </button>
           )}
-          <Link href="/app" className="btn xs-btn">
+          <Link href="/app/links" className="btn xs-btn">
             New link
           </Link>
         </div>

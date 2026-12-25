@@ -104,7 +104,7 @@ export default function SettingsPage() {
 
   if (!session.ready || !session.authenticated) {
     return (
-      <div className="app-wrap">
+      <div id="vs">
         <div className="loading-wrap">
           <div className="loading-dots" aria-label="Checking session">
             <span />
@@ -117,7 +117,7 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="app-wrap-narrow">
+    <div id="vs">
       {(error || notice) && (
         <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 20 }}>
           {error && (
@@ -173,7 +173,7 @@ export default function SettingsPage() {
             <div>
               <h2 className="panel-title">Payment link defaults</h2>
               <p className="panel-sub">
-                Pre-selected values whenever you create a new link on Overview.
+                Pre-selected values whenever you create a new link in Links.
               </p>
             </div>
           </div>
