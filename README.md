@@ -19,7 +19,13 @@ deadline 2026-12-29).
 
 ## Live deployments (Stellar Testnet)
 
-- **Web app (Privy Email OTP + Optional Passkey Security + Supabase Postgres + USDC Faucet):** https://trylinkd.vercel.app
+- **Web app (Privy Email OTP + Optional Passkeys + Supabase Postgres + Withdraw):** https://trylinkd.vercel.app
+- **Pay with AI agent guide:** https://trylinkd.vercel.app/pay-with-agent
+- **Agent discovery:**
+  - Plain-text guide: https://trylinkd.vercel.app/llms.txt
+  - OpenAPI 3.1 spec: https://trylinkd.vercel.app/openapi.json
+  - x402 manifest: https://trylinkd.vercel.app/.well-known/x402.json
+  - Read-only status API (`no-store`): `GET https://trylinkd.vercel.app/api/links/<paymentId>/status`
 - **x402 Agent API (OpenZeppelin Channels facilitator):** https://trylinkd-x402.vercel.app
 - **Health checks:** https://trylinkd.vercel.app/api/health (`database: "postgres"`, `relayerMode: "oz-channels"`) and https://trylinkd-x402.vercel.app/health (`facilitatorMode: "openzeppelin"`)
 
@@ -29,44 +35,63 @@ deadline 2026-12-29).
 
 - **Freelancers, creators, small businesses:** invoice-by-link instead of
   "send USDC to 0x... wait, which network?"
-- **Anyone requesting money:** a Linkd is a sentence-long payment request
+- **Anyone requesting money:** a Linkd is a single shareable payment link
   with a Web2-first experience (email login, automatic account activation,
-  zero browser extensions required).
-- **AI agents & their developers:** the same link is an x402-protected
-  resource (`GET /links/:id/agent-resource`) and can also be settled
-  autonomously within payer-set on-chain spending caps via our deployed
-  Soroban `LinkdAgentAllowance` contract.
+  zero browser extensions required, plus non-custodial Withdraw/Send funds
+  to any Stellar address).
+- **AI agents & their developers:** the **exact same** `/pay/<paymentId>`
+  URL doubles as an x402 v2 payment endpoint. Payers bring any Stellar
+  agent wallet (Crossmint, Privy, Soneso MCP, or `@x402/stellar`), paste
+  the link, and settle gaslessly. For optional capped delegation, our
+  deployed Soroban `LinkdAgentAllowance` v4 contract enforces spending
+  caps, expiry, revocation, and per-payer single-use guards on-chain.
 
 ## How it works
 
 ```
-Create link -> share /pay/<paymentId>#<params>
-                     |
-        +------------+------------+
-     Human pays                 Agent pays
-  Email login + Linkd wallet   x402 (HTTP 402) or Soroban
-  USDC + memo=paymentId        LinkdAgentAllowance (capped/expiring)
-        +------------+------------+
-              Status derived from chain:
-       unpaid -> partial -> paid   (expired / late / duplicates handled)
+Create link -> share https://trylinkd.vercel.app/pay/<paymentId>
+                             |
+              +--------------+--------------+
+           Human pays                  AI agent pays
+  Accept: text/html (SSR + OG)     Accept: application/json
+  Email, browser wallet, or QR     HTTP 402 (x402 v2, gasless)
+  USDC + memo=paymentId            or Soroban LinkdAgentAllowance
+              +--------------+--------------+
+                    Status derived from chain:
+        unpaid -> partial -> paid   (expired / late / duplicates handled)
 ```
 
-- **Indexed memo IDs:** every human payment carries the link's `paymentId`
-  (`ld_...`, fits Stellar's 28-char MEMO_TEXT) in its memo. Verification is a
-  Horizon lookup: successful payments to the recipient with that memo,
-  summed against the link amount. Delete the server, paid links still
-  verify.
-- **Lifecycle rules** (enforced in `@linkd/core`, `apps/api-x402`, and
-  `contracts/agent-allowance`): partial payments never report as paid;
-  expired links return HTTP 410 on x402 and fail on-chain; single-use links
-  return HTTP 409 on x402 and reject duplicate `payment_id` replays on
-  Soroban; overpayment is reported, not hidden.
+- **One URL, two rails:** browsers opening `/pay/<paymentId>` get a
+  server-rendered checkout page with Open Graph previews, email OTP,
+  browser wallet connect (`@creit.tech/stellar-wallets-kit` v2), QR/SEP-0007
+  payment, and a shareable receipt with payer and tx hash. AI agents
+  requesting the exact same URL with `Accept: application/json` receive
+  `HTTP 402 Payment Required` with canonical HTTPS `resource.url`,
+  `mimeType: "application/json"`, and structured confirmation fields in
+  `accepts[0].extra` (description, display amount, asset/issuer/decimals,
+  expiry, single-use flag, fees sponsored, recipient identity, and policies).
+- **Indexed memo IDs & chain-only truth:** every human payment carries the
+  link's `paymentId` (`ld_...`, fits Stellar's 28-char MEMO_TEXT). Delete
+  the database and paid links still verify directly from Horizon and
+  Soroban RPC. All status endpoints return `Cache-Control: no-store`.
+- **Safe agent lifecycle & recovery:**
+  - Partially paid links ask for the **remaining balance** only.
+  - Paid single-use links always return `HTTP 409 LINK_ALREADY_PAID`
+    (even after their original expiry timestamp), with `retryable: false`
+    and `suggestedAction`.
+  - Expired unpaid links return `HTTP 410 LINK_EXPIRED`.
+  - Missing trustlines return `TRUSTLINE_MISSING` with asset, issuer, and
+    setup docs URL.
+  - Read-only `GET /api/links/<paymentId>/status` lets agents inspect
+    recipient identity and check status after any timeout before ever
+    re-signing.
+  - `@linkd/core` exports `inspectLink(url)` and
+    `payLink(url, payFetch, { maxAmount, expectedRecipient, expectedNetwork })`
+    with built-in guardrails and timeout recovery.
 - **Non-custodial Soroban agent delegation:** payers keep tokens in their
-  own wallet, approve `LinkdAgentAllowance` via SEP-41 `approve`, and set
-  `max_total`, `max_per_tx`, `expires_at`, and optional `recipient_filter`.
-  Agents settle Linkd links directly `payer -> recipient` via
-  `transfer_from`; over-cap, duplicate, expired, or revoked attempts are
-  rejected on-chain by Stellar.
+  own wallet, approve `LinkdAgentAllowance` v4 via SEP-41 `approve`, and
+  set `max_total`, `max_per_tx`, `expires_at`, optional `recipient_filter`,
+  and `single_use_only`. Agents settle links directly `payer -> recipient`.
 
 ## How to run
 
@@ -77,14 +102,21 @@ npm install
 npm test
 ```
 
-Runs 32 automated offline tests covering `@linkd/core` (integer stroop
-math, link creation, lifecycle derivation), `@linkd/api-x402` (HTTP 402
-challenge, on-chain settlement verification, 410 expiry guard, 409
-single-use guard, reusable links, restart persistence, delegation reads),
-and `@linkd/web` security policies (relay host-function allowlist, Origin
-check, rate limit, HMAC session cookies).
+Runs **54 automated offline JS tests**:
+- **43 tests** across `@linkd/core` and `@linkd/api-x402`: integer stroop
+  math, link creation, lifecycle derivation, `inspectLink`/`payLink`
+  guardrails (`AMOUNT_EXCEEDS_CAP`, `RECIPIENT_MISMATCH`, `WRONG_NETWORK`,
+  `TRUSTLINE_MISSING`, timeout recovery), deferred-settlement `200` paid
+  receipt rewriting, partial-payment pricing, `409`-over-`410` precedence
+  for paid expired links, `Cache-Control: no-store`, `Link` headers,
+  recipient verification gating, unicode/control-char sanitization, and
+  Soroban delegation reads.
+- **11 tests** in `@linkd/web` security suite: relay host-function
+  allowlist, Origin check, rate limit, HMAC session cookies, strict
+  `LinkPaid` token verification, durable `LinkTotal` reconciliation,
+  indexer proxy validation, and x402 utility parsing.
 
-To run the Soroban Rust contract unit tests as well:
+To run the **8 Soroban Rust contract unit tests** as well:
 
 ```bash
 cd contracts/agent-allowance
@@ -104,7 +136,7 @@ Creates fresh friendbot-funded accounts, issues a self-signed demo asset
 to pin another asset), creates a 20-unit link, pays 8 (derived:
 **partial**), pays 12 more (**paid**), and prints Stellar Expert links.
 
-**Phase 2 Soroban delegated agent spending demo (live testnet contract):**
+**Soroban delegated agent spending demo (live testnet v4 contract):**
 
 ```bash
 npm run demo:delegation
@@ -140,38 +172,38 @@ cd apps/web
 npm run dev          # http://localhost:3000
 ```
 
-- Passkey Smart Accounts (`smart-account-kit` + OpenZeppelin Soroban
-  Smart Accounts) work out of the box on Stellar Testnet with zero
-  secrets required. Transactions are fee-sponsored via the built-in
-  `/api/smart-account/relay` route (Friendbot-funded testnet sponsor by
-  default; override with `SMART_ACCOUNT_RELAYER_URL`, `OZ_API_KEY`, or
-  `TESTNET_SPONSOR_SECRET`).
-- Labelled preview mode remains available on `/login` for headless
-  browsers or devices without WebAuthn passkeys.
-- Optionally set `NEXT_PUBLIC_AGENT_API_URL=http://localhost:3001` so
-  links created in the web UI automatically register their live x402
-  agent endpoint (stateless URL fragments continue working even if the
-  API is offline).
+- **Auth & wallet:** Privy Email OTP with embedded Stellar wallets
+  (`G...`) and optional Passkeys & 2FA/MFA in Settings (so domain changes
+  never lock users out). Labelled preview mode works on `/login` with zero
+  secrets when `NEXT_PUBLIC_PRIVY_APP_ID` is unset.
+- **Workspace:** Overview (balance + **Withdraw / Send funds** to any
+  `G...` or `C...` address), Links (create + share + QR + live chain
+  status), Activity, Profile (display name, `@handle`, avatar color synced
+  to Postgres), and Settings.
+- **Checkout (`/pay/[id]`):** server-rendered HTML + OG tags, 3-way
+  payment switcher (Email OTP, any Stellar browser/web wallet via
+  `@creit.tech/stellar-wallets-kit` v2, and QR/SEP-0007), collapsible
+  testnet demo signer, shareable receipt, and link to `/pay-with-agent`.
 
 ## What is real vs fixture
 
 | Area | Status |
 |---|---|
-| `@linkd/core` (link model, bigint stroops, lifecycle, derivation) | **Real**, unit-tested offline (`npm test`) |
-| `contracts/agent-allowance` (Soroban delegated spending policy + `pay_direct`) | **Real & deployed on Stellar testnet** (`CCMEUFQQIGE5KPFJUZLBXW5IUX6YLAMFSCENL2CM6ZIMOLS2CLJSLHTW`), unit-tested (`cargo test`, 8/8) and live-verified (`npm run demo:delegation`) |
+| `@linkd/core` (link model, bigint stroops, lifecycle, `inspectLink` & `payLink`) | **Real**, unit-tested offline (`npm test`, 43 core/API tests) |
+| `contracts/agent-allowance` (Soroban v4 delegated spending policy + `pay_direct`) | **Real & deployed on Stellar testnet** (`CCMEUFQQIGE5KPFJUZLBXW5IUX6YLAMFSCENL2CM6ZIMOLS2CLJSLHTW`), unit-tested (`cargo test`, 8/8) and live-verified (`npm run demo:delegation`) |
 | Testnet Horizon derivation demo (Tier 2) | **Real on Stellar testnet**, verified via Horizon; uses self-issued `LINKUSD` unless `ASSET_ISSUER` is set |
-| `apps/api-x402` (x402 server, lifecycle guards, on-chain tx check) | **Real, deployed on Vercel, and live-verified** (`https://trylinkd-x402.vercel.app`, `facilitatorMode: "openzeppelin"`), Tier 3 Circle testnet USDC settlement + `HTTP 409` single-use replay protection verified live on Stellar Testnet, offline lifecycle suite in `npm test` |
-| `apps/web` (sidebar workspace, dark mode, create/pay, profile, settings) | **Real & deployed on Vercel** (`https://trylinkd.vercel.app`, Privy Email OTP + embedded Stellar wallets with optional Passkeys & 2FA/MFA in Settings, any Stellar browser/web wallet checkout via `@creit.tech/stellar-wallets-kit` v2, Supabase Postgres metadata, Circle Testnet USDC faucet; zero-secret preview mode when `NEXT_PUBLIC_PRIVY_APP_ID` is unset) |
-| Metadata DB (`db/schema.sql`) | **Real Supabase Postgres** via `DATABASE_URL` (smart account births, email links, profiles, link parameters only; zero `paid` booleans or balances). Falls back to local JSON with zero secrets for judges |
+| `apps/api-x402` (x402 v2 server, unified `/pay/:id` rewrite, `no-store` status API, `TRUSTLINE_MISSING`, lifecycle guards, on-chain tx check) | **Real, deployed on Vercel, and live-verified** (`https://trylinkd-x402.vercel.app`, `facilitatorMode: "openzeppelin"`), paid live by an independent AI agent (`5` Circle Testnet USDC, `HTTP 409` replay blocked) |
+| `apps/web` (Overview + Withdraw, Links, Activity, Profile, Settings, SSR `/pay/[id]`, `/pay-with-agent`, `/openapi.json`, `/llms.txt`) | **Real & deployed on Vercel** (`https://trylinkd.vercel.app`, Privy Email OTP + embedded Stellar wallets, optional Passkeys/2FA, browser wallets, Supabase Postgres metadata, Circle Testnet USDC faucet; preview mode when `NEXT_PUBLIC_PRIVY_APP_ID` is unset) |
+| Metadata DB (`db/schema.sql`) | **Real Supabase Postgres** via `DATABASE_URL` (smart account births, user profiles, link parameters, and tx-hash hints only; zero `paid` booleans or balances). Falls back to local JSON with zero secrets for judges |
 
 ## Tech stack
 
 | Layer | Tech |
 |---|---|
-| Core logic | `@linkd/core`, pure JS, BigInt stroops, `node --test` |
+| Core logic & agent SDK | `@linkd/core`, pure JS, BigInt stroops, `inspectLink`/`payLink`, `node --test` |
 | Smart contract | Rust + `soroban-sdk` 26.1 (`contracts/agent-allowance`, SEP-41 non-custodial delegation) |
-| Web | Next.js 15 (App Router), Geist, Privy Email OTP + embedded Stellar wallets (optional passkeys/2FA), `@creit.tech/stellar-wallets-kit` v2, `@winkfold/avatars` |
-| Agents | x402 v2, `@x402/stellar` (Exact scheme), OpenZeppelin facilitator, CORS + lifecycle guards |
+| Web | Next.js 15 (App Router, SSR), Geist, Privy Email OTP + embedded Stellar wallets (optional passkeys/2FA), `@creit.tech/stellar-wallets-kit` v2, `@winkfold/avatars` |
+| Agents | x402 v2, `@x402/stellar` (Exact scheme), OpenZeppelin Channels facilitator, OpenAPI 3.1, `/llms.txt`, `/.well-known/x402.json`, RFC 8288 `Link` headers |
 | Chain | Stellar testnet, SEP-41 USDC (7 decimals), Horizon + Soroban RPC verification |
 
 ## On-chain evidence (Stellar Testnet)
@@ -182,21 +214,23 @@ npm run dev          # http://localhost:3000
 - **WASM Upload TX:** https://stellar.expert/explorer/testnet/tx/b8eb806238801fcf2d58b0bc6b742620dc0ce7743b2204bb5f44f53666ce0bdb
 - **Contract Deploy TX:** https://stellar.expert/explorer/testnet/tx/e6bf389b1ceeee1d996fb41c3db8c8ba48389804c21ae5ea8ae8357750879722
 
-### 2. Live x402 AI Agent Payment via OpenZeppelin Facilitator (Tier 3, 2026-12-24)
-- **Server:** `https://linkd-x402.vercel.app` (`POST /links`, `GET /links/ld_8f7a7542dbdd4421/agent-resource`)
-- **Link:** `ld_8f7a7542dbdd4421` (`0.01` Circle Testnet USDC, single-use, recipient `CB2N45S2CVWCIMVCHIT45HALTHIPYBNK3Z4W5ULU2PKH2NOPAKK2O2O7`)
-- **Agent payer:** `GB7EF47RRN5O3M6MH4NJ66BLWJN4JCHF3R5323NOSM57HXER5G6PQHWY` (funded USDC tx: https://stellar.expert/explorer/testnet/tx/2ab7d38eac507b90eb36a71cb78821f4520ac9e9fedf54077c8119fe15e95cae)
-- **x402 Settlement TX (ledger `6417057`, `HTTP 402` -> `HTTP 200`):** https://stellar.expert/explorer/testnet/tx/f5f5dc706cf793e393cb88d936b4db746a7066ffc7645adab2de441651fbd44c
-- **On-chain status & replay check:** `GET /links/ld_8f7a7542dbdd4421` returned `status: "paid"` (`verifiedOnChain: true`); repeat `GET /links/ld_8f7a7542dbdd4421/agent-resource` was rejected with `HTTP 409 LINK_ALREADY_PAID`.
+### 2. Live x402 AI Agent Payments on Unified `/pay/<id>` (OpenZeppelin Facilitator)
+- **Independent AI agent ("Potato") payment (`ld_26edcbb8e7dcd003`, `"bread"`, `5` Circle Testnet USDC, 2026-12-26):**
+  - URL: `https://trylinkd.vercel.app/pay/ld_26edcbb8e7dcd003`
+  - Agent payer: `GC3U3DXLPAKCQNSXSJPUKRBNSZGDZTWYHD6XLLRYJKYJNKQ2M7BOLF3Q`
+  - Settlement TX: https://stellar.expert/explorer/testnet/tx/77e58dd2fa169fa7515c6bb25846d090dc587cc50734ad3af247a95f04201047
+  - Status & replay check: `GET /api/links/ld_26edcbb8e7dcd003/status` returns `status: "paid"`, `verifiedOnChain: true`, `no-store`; repeat request returns `HTTP 409 LINK_ALREADY_PAID` (`retryable: false`).
+- **Unified `/pay` verification (`ld_f1a0ed6755581f6c`, `"hot beans"`, `0.05` USDC, 2026-12-25):** https://stellar.expert/explorer/testnet/tx/c9aad73778338fafdb51342d585babd880b319e2fec58262c909087f55960f88
+- **Initial live x402 run (`ld_8f7a7542dbdd4421`, `0.01` USDC, ledger `6417057`, 2026-12-24):** https://stellar.expert/explorer/testnet/tx/f5f5dc706cf793e393cb88d936b4db746a7066ffc7645adab2de441651fbd44c
 
-### 3. Live Delegated Agent Spending Run (`npm run demo:delegation`, v3, 2026-12-24)
-- **SEP-41 `approve` (25 units, non-custodial):** https://stellar.expert/explorer/testnet/tx/8d8eb555c6df7d65fe50c8790c55b95e76f17362dbfe79b1d1206dec018670fe
-- **`grant_allowance` (25 total, 10 max/tx, 1h expiry, `single_use_only: true`):** https://stellar.expert/explorer/testnet/tx/5fcbd5893868b23685988560241849ae3b395b3b5d0eac8da02a694271034ca2
-- **`pay_link` (`ld_21328b2b4bf8ac1f`, 8 units payer -> recipient, ledger `6411281`):** https://stellar.expert/explorer/testnet/tx/b3e2b73a198fb255b53468a02d5b240dc4b3a597daf800c4fda1429c81ee2349
-- **`revoke_allowance`:** https://stellar.expert/explorer/testnet/tx/94b488704da1f2034f3738c103ccd20ec6264153630f441091beb6cd11268b82
-- Over-cap (`12 > 10`), duplicate single-use replay (`single_use=false`), and post-revocation spend rejected on-chain (`Error(Contract, #7)`, `#10`, `#5`).
-
-*(Note on external relayers: the built-in testnet sponsor attaches `Memo.text(paymentId)` automatically. External relayers such as OpenZeppelin Channels forward `{ func, auth }` without custom transaction memos; the relay flags this honestly via `X-Linkd-Memo-Status: unsupported-by-external-relayer`.)*
+### 3. Live Delegated Agent Spending Run (`npm run demo:delegation`, v4)
+- **v4 `pay_link` settlement (ledger `6424834`, 2026-12-24):** https://stellar.expert/explorer/testnet/tx/188f07ec4d57d3d6217e84fb13b550749ab49a4f76cce3098814a4779d3f1e72
+- **Prior v3 sequence:**
+  - SEP-41 `approve` (25 units, non-custodial): https://stellar.expert/explorer/testnet/tx/8d8eb555c6df7d65fe50c8790c55b95e76f17362dbfe79b1d1206dec018670fe
+  - `grant_allowance`: https://stellar.expert/explorer/testnet/tx/5fcbd5893868b23685988560241849ae3b395b3b5d0eac8da02a694271034ca2
+  - `pay_link` (`ld_21328b2b4bf8ac1f`, 8 units payer -> recipient, ledger `6411281`): https://stellar.expert/explorer/testnet/tx/b3e2b73a198fb255b53468a02d5b240dc4b3a597daf800c4fda1429c81ee2349
+  - `revoke_allowance`: https://stellar.expert/explorer/testnet/tx/94b488704da1f2034f3738c103ccd20ec6264153630f441091beb6cd11268b82
+- Over-cap (`12 > 10`), duplicate single-use replay, and post-revocation spend rejected on-chain (`Error(Contract, #7)`, `#10`, `#5`).
 
 ### 4. Live Circle Testnet USDC Faucet Transfer to Smart Account (`C...`, 2026-12-22)
 - `POST /api/testnet/faucet` (`25.0000000` real Circle Testnet USDC via SDEX swap -> Soroban SAC `transfer` to `CDHWWYV6DFZDX5NEPXU7YKOEA5MKYZCSUZ4K3QU6LOJ42NMDM3GSHXHI`): https://stellar.expert/explorer/testnet/tx/e0bd39d309924b48462e84a3dae89d7d34ed258ebb818699ee254e7713a038a2
