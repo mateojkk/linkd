@@ -26,7 +26,7 @@ import {
   signWithBrowserWallet,
   type ConnectedBrowserWallet,
 } from "@/lib/browser-wallets";
-import { fetchLinkMetadata, getConfiguredAgentApiUrl } from "@/lib/agent-api";
+import { fetchLinkMetadataWithStatus, getConfiguredAgentApiUrl } from "@/lib/agent-api";
 import { selectAuthoritativeLink } from "@/lib/pay-link-security";
 import { useLoginWithEmail, useLoginWithPasskey } from "@privy-io/react-auth";
 import { formatTokenAmount, parseTokenAmount } from "@linkd/core";
@@ -225,6 +225,7 @@ export default function PayLink({
   const session = useLinkdSession();
   const [link, setLink] = useState<LinkParams | null>(initialLink);
   const [recipientInfo, setRecipientInfo] = useState<RecipientInfo | null>(initialRecipient);
+  const [isUnverifiedHashLink, setIsUnverifiedHashLink] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -278,17 +279,19 @@ export default function PayLink({
     if (initialChoice.source === "server" && initialChoice.link) {
       setLink(initialChoice.link);
       setRecipientInfo(initialChoice.recipient);
+      setIsUnverifiedHashLink(false);
       void refresh(initialChoice.link);
       return;
     }
 
     // No SSR link: query the metadata API FIRST before ever considering a
-    // stateless `#hash` fallback.
+    // stateless `#hash` fallback. On lookup error, fail closed and never trust `#hash`.
     setLoading(true);
     setError("");
     void (async () => {
-      const meta = await fetchLinkMetadata(getConfiguredAgentApiUrl(), paymentId);
+      const lookup = await fetchLinkMetadataWithStatus(getConfiguredAgentApiUrl(), paymentId);
       if (cancelled) return;
+      const meta = lookup.status === "found" ? lookup.data : null;
       const serverLink: LinkParams | null =
         meta && meta.paymentId === paymentId
           ? {
@@ -302,16 +305,24 @@ export default function PayLink({
               singleUse: meta.singleUse,
             }
           : null;
-      const maybeProfile = (meta as { recipientProfile?: RecipientInfo | null } | null)
-        ?.recipientProfile;
       const hashParams = decodeLinkHash(window.location.hash);
       const chosen = selectAuthoritativeLink({
         paymentId,
         serverLink,
-        serverRecipient: serverLink ? (maybeProfile ?? null) : null,
+        serverRecipient: serverLink ? (meta?.recipientProfile ?? null) : null,
         hashLink: hashParams,
+        serverLookupFailed: lookup.status === "error",
       });
+      if (chosen.source === "error") {
+        setLink(null);
+        setRecipientInfo(null);
+        setIsUnverifiedHashLink(false);
+        setError("Could not verify this payment link with the server. Refresh and try again.");
+        setLoading(false);
+        return;
+      }
       if (!chosen.link) {
+        setIsUnverifiedHashLink(false);
         setError(
           "This link is missing its parameters. Open the full payment URL you received."
         );
@@ -320,6 +331,7 @@ export default function PayLink({
       }
       setLink(chosen.link);
       setRecipientInfo(chosen.recipient);
+      setIsUnverifiedHashLink(chosen.unverifiedWarning);
       void refresh(chosen.link);
     })();
     return () => {
@@ -831,6 +843,16 @@ export default function PayLink({
       )}
 
       {/* Primary checkout area */}
+      {isPayableNow && isUnverifiedHashLink && (
+        <div className="banner error" style={{ marginBottom: 14 }}>
+          <span>
+            <strong>Unverified stateless link.</strong> These payment details came from the URL
+            fragment, not the Linkd server. Confirm the recipient address directly with the sender
+            before paying.
+          </span>
+        </div>
+      )}
+
       {isPayableNow && (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div className="field">

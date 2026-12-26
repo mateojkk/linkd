@@ -109,8 +109,8 @@ npm install
 npm test
 ```
 
-Runs **57 automated offline JS tests**:
-- **44 tests** across `@linkd/core` and `@linkd/api-x402`: integer stroop
+Runs **58 automated offline JS tests**:
+- **45 tests** across `@linkd/core` and `@linkd/api-x402`: integer stroop
   math, link creation, lifecycle derivation, `inspectLink`/`payLink`
   guardrails (`AMOUNT_EXCEEDS_CAP`, `RECIPIENT_MISMATCH`, `WRONG_NETWORK`,
   `TRUSTLINE_MISSING`, timeout recovery), deferred-settlement `200` paid
@@ -196,7 +196,7 @@ npm run dev          # http://localhost:3000
 
 | Area | Status |
 |---|---|
-| `@linkd/core` (link model, bigint stroops, lifecycle, `inspectLink` & `payLink`) | **Real**, unit-tested offline (`npm test`, 44 core/API tests) |
+| `@linkd/core` (link model, bigint stroops, lifecycle, `inspectLink` & `payLink`) | **Real**, unit-tested offline (`npm test`, 45 core/API tests) |
 | `contracts/agent-allowance` (Soroban v4 delegated spending policy + `pay_direct`) | **Real & deployed on Stellar testnet** (`CCMEUFQQIGE5KPFJUZLBXW5IUX6YLAMFSCENL2CM6ZIMOLS2CLJSLHTW`), unit-tested (`cargo test`, 8/8) and live-verified (`npm run demo:delegation`) |
 | Testnet Horizon derivation demo (Tier 2) | **Real on Stellar testnet**, verified via Horizon; uses self-issued `LINKUSD` unless `ASSET_ISSUER` is set |
 | `apps/api-x402` (x402 v2 server, unified `/pay/:id` rewrite, `no-store` status API, `TRUSTLINE_MISSING`, lifecycle guards, on-chain tx check) | **Real, deployed on Vercel, and live-verified** (`https://trylinkd-x402.vercel.app`, `facilitatorMode: "openzeppelin"`), paid live by an independent AI agent (`5` Circle Testnet USDC, `HTTP 409` replay blocked) |

@@ -16,7 +16,19 @@ export interface AgentLinkMetadata {
   expiresAt: number | null;
   singleUse: boolean;
   agentResourceUrl?: string;
+  recipientProfile?: {
+    address?: string;
+    displayName: string | null;
+    handle: string | null;
+    avatarColor?: string | null;
+    verified: boolean;
+  } | null;
 }
+
+export type LinkMetadataLookupResult =
+  | { status: "found"; data: AgentLinkMetadata }
+  | { status: "not_found" }
+  | { status: "error"; message: string };
 
 export interface AgentProbeResult {
   status: number;
@@ -82,33 +94,55 @@ export async function registerAgentLink(
   }
 }
 
-export async function fetchLinkMetadata(
+export async function fetchLinkMetadataWithStatus(
   apiUrl: string | null,
   linkId: string
-): Promise<AgentLinkMetadata | null> {
+): Promise<LinkMetadataLookupResult> {
   const target = apiUrl
     ? `${apiUrl.replace(/\/+$/, "")}/links/${encodeURIComponent(linkId)}`
     : `/api/links/${encodeURIComponent(linkId)}`;
   try {
     const res = await fetch(target, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return null;
+    if (res.status === 404) {
+      return { status: "not_found" };
+    }
+    if (!res.ok) {
+      return { status: "error", message: `Server returned HTTP ${res.status}.` };
+    }
     const data = (await res.json()) as Partial<AgentLinkMetadata>;
-    if (!data.paymentId || !data.recipient || !data.amount) return null;
+    if (!data.paymentId || !data.recipient || !data.amount) {
+      return { status: "error", message: "Server returned incomplete link metadata." };
+    }
     return {
-      id: data.id || data.paymentId,
-      paymentId: data.paymentId,
-      recipient: data.recipient,
-      assetCode: data.assetCode || "USDC",
-      assetIssuer: data.assetIssuer ?? null,
-      amount: data.amount,
-      description: data.description || "",
-      expiresAt: typeof data.expiresAt === "number" ? data.expiresAt : null,
-      singleUse: Boolean(data.singleUse),
-      agentResourceUrl: data.agentResourceUrl,
+      status: "found",
+      data: {
+        id: data.id || data.paymentId,
+        paymentId: data.paymentId,
+        recipient: data.recipient,
+        assetCode: data.assetCode || "USDC",
+        assetIssuer: data.assetIssuer ?? null,
+        amount: data.amount,
+        description: data.description || "",
+        expiresAt: typeof data.expiresAt === "number" ? data.expiresAt : null,
+        singleUse: Boolean(data.singleUse),
+        agentResourceUrl: data.agentResourceUrl,
+        recipientProfile: data.recipientProfile ?? null,
+      },
     };
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Could not reach payment link server.",
+    };
   }
+}
+
+export async function fetchLinkMetadata(
+  apiUrl: string | null,
+  linkId: string
+): Promise<AgentLinkMetadata | null> {
+  const result = await fetchLinkMetadataWithStatus(apiUrl, linkId);
+  return result.status === "found" ? result.data : null;
 }
 
 export async function fetchRecipientLinks(

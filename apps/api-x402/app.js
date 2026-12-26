@@ -569,7 +569,7 @@ export function createApp(options = {}) {
   const maxLinks = Number(options.maxLinks || 1000);
   const deferredSettlement = Boolean(options.deferredSettlement);
   const nowFn = options.nowFn || (() => Math.floor(Date.now() / 1000));
-  const store = createMetadataStore(options.storagePath || null);
+  const store = options.store || createMetadataStore(options.storagePath || null);
   const fetchHumanPayments =
     options.fetchHumanPayments ||
     ((link) => defaultFetchHumanPayments(link, horizonUrl, rpcUrl, network, allowanceContractId));
@@ -1329,7 +1329,24 @@ export function createApp(options = {}) {
           }
           let distributedLockAcquired = false;
           if (hasPaymentAttempt && typeof store.acquireSingleUseLock === "function") {
-            const acquired = await store.acquireSingleUseLock(link.id, 30).catch(() => true);
+            let acquired = false;
+            try {
+              acquired = Boolean(await store.acquireSingleUseLock(link.id, 30));
+            } catch {
+              return res.status(503).json({
+                error: "Single-use settlement lock is temporarily unavailable",
+                code: "LOCK_UNAVAILABLE",
+                retryable: true,
+                suggestedAction:
+                  "Wait a few seconds, poll statusUrl, and retry once the service recovers.",
+                statusUrl,
+                receiptUrl,
+                link: {
+                  ...toPublicJSON(link, derivation),
+                  recipientProfile: recipientIdentity,
+                },
+              });
+            }
             if (!acquired) {
               return res.status(409).json({
                 error: "Link settlement already in progress",

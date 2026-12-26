@@ -511,9 +511,22 @@ describe("pay-link-security", () => {
       hashLink: attackerHash,
     });
     assert.equal(chosenServer.source, "server");
+    assert.equal(chosenServer.unverifiedWarning, false);
     assert.equal(chosenServer.link?.recipient, serverLink.recipient);
     assert.equal(chosenServer.link?.amount, "25");
     assert.deepEqual(chosenServer.recipient, serverRecipient);
+
+    const chosenError = selectAuthoritativeLink({
+      paymentId: "ld_1111222233334444",
+      serverLink: null,
+      serverRecipient,
+      hashLink: attackerHash,
+      serverLookupFailed: true,
+    });
+    assert.equal(chosenError.source, "error");
+    assert.equal(chosenError.link, null);
+    assert.equal(chosenError.recipient, null);
+    assert.equal(chosenError.unverifiedWarning, false);
 
     const chosenHash = selectAuthoritativeLink({
       paymentId: "ld_1111222233334444",
@@ -522,6 +535,7 @@ describe("pay-link-security", () => {
       hashLink: attackerHash,
     });
     assert.equal(chosenHash.source, "hash");
+    assert.equal(chosenHash.unverifiedWarning, true);
     assert.equal(chosenHash.link?.recipient, attackerHash.recipient);
     assert.equal(chosenHash.recipient, null);
 
@@ -532,6 +546,7 @@ describe("pay-link-security", () => {
       hashLink: { ...attackerHash, paymentId: "ld_other0000000000" },
     });
     assert.equal(chosenNone.source, "none");
+    assert.equal(chosenNone.unverifiedWarning, false);
     assert.equal(chosenNone.link, null);
     assert.equal(chosenNone.recipient, null);
   });

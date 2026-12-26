@@ -1112,4 +1112,67 @@ describe("api-x402 lifecycle and verification", () => {
       await srv.close();
     }
   });
+
+  it("fails closed with 503 LOCK_UNAVAILABLE when distributed single-use lock fails", async () => {
+    let middlewareCalls = 0;
+    const savedLinks = new Map();
+    const failingLockStore = {
+      async load() {
+        return { links: [], receipts: {} };
+      },
+      async save() {},
+      async upsertLink(link) {
+        if (savedLinks.has(link.id)) return false;
+        savedLinks.set(link.id, { ...link, amountStroops: String(link.amountStroops) });
+        return true;
+      },
+      async findById(id) {
+        const link = savedLinks.get(id);
+        return link ? { link, receipts: [] } : null;
+      },
+      async acquireSingleUseLock() {
+        throw new Error("db connection lost");
+      },
+      async releaseSingleUseLock() {},
+    };
+
+    const { app } = createApp({
+      store: failingLockStore,
+      webAppUrl: "https://trylinkd.vercel.app",
+      fetchHumanPayments: async () => [],
+      verifySettlementTx: async () => ({ verifiedOnChain: true, createdAt: 1_700_000_000 }),
+      createPaymentMiddleware: () => (_req, res) => {
+        middlewareCalls++;
+        return res.status(200).json({ ok: true });
+      },
+    });
+
+    const srv = await startTestServer(app);
+    try {
+      const created = await (
+        await fetch(`${srv.baseUrl}/links`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            recipient: RECIPIENT,
+            amount: "3",
+            paymentId: "ld_3434343434343434",
+            singleUse: true,
+          }),
+        })
+      ).json();
+      assert.equal(created.id, "ld_3434343434343434");
+
+      const res = await fetch(`${srv.baseUrl}/links/${created.id}/agent-resource`, {
+        headers: { "payment-signature": "sig_test" },
+      });
+      assert.equal(res.status, 503);
+      const body = await res.json();
+      assert.equal(body.code, "LOCK_UNAVAILABLE");
+      assert.equal(body.retryable, true);
+      assert.equal(middlewareCalls, 0);
+    } finally {
+      await srv.close();
+    }
+  });
 });
