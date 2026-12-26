@@ -1,561 +1,48 @@
 import express from "express";
-import {
-  Account,
-  Address,
-  Asset,
-  BASE_FEE,
-  Contract,
-  Horizon,
-  Networks,
-  TransactionBuilder,
-  nativeToScVal,
-  rpc,
-  scValToNative,
-  xdr,
-} from "@stellar/stellar-sdk";
 import linkdCore from "../../packages/linkd-core/index.js";
 import { createMetadataStore } from "./store.js";
+import {
+  DEFAULT_ALLOWANCE_CONTRACT_ID,
+  DEFAULT_RPC_TESTNET,
+  DEFAULT_USDC_TESTNET_CONTRACT,
+  DEFAULT_USDC_TESTNET_ISSUER,
+  defaultFetchAllowance,
+  defaultFetchHumanPayments,
+  defaultFetchIsLinkPaid,
+  defaultFetchLinkTotal,
+  defaultVerifySettlementTx,
+} from "./stellar-chain.js";
+import {
+  buildConfirmationMeta,
+  buildRecipientIdentity,
+  buildUnifiedPaidResponse,
+  decodePaymentResponseDetails,
+  extractLinkIdFromSettlementContext,
+  maybeEnrichTrustlineError,
+  normalizeCanonicalOrigin,
+  sanitizeCreatorText,
+  setNoStoreAndDiscoveryHeaders,
+} from "./x402-helpers.js";
 
-const { createLink, deriveStatus, formatTokenAmount, isPayable, isValidStellarAddress, parseTokenAmount, toPublicJSON } = linkdCore;
+export {
+  DEFAULT_ALLOWANCE_CONTRACT_ID,
+  DEFAULT_USDC_TESTNET_CONTRACT,
+  DEFAULT_USDC_TESTNET_ISSUER,
+  defaultFetchAllowance,
+  defaultFetchHumanPayments,
+  defaultFetchIsLinkPaid,
+  defaultFetchLinkTotal,
+  defaultVerifySettlementTx,
+  extractLinkIdFromSettlementContext,
+};
 
-// Circle USDC on Stellar testnet (SEP-41 Soroban token underlying asset).
-export const DEFAULT_USDC_TESTNET_ISSUER =
-  "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
-
-export const DEFAULT_USDC_TESTNET_CONTRACT =
-  "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
-
-export const DEFAULT_ALLOWANCE_CONTRACT_ID =
-  "CCMEUFQQIGE5KPFJUZLBXW5IUX6YLAMFSCENL2CM6ZIMOLS2CLJSLHTW";
-
-const DEFAULT_RPC_TESTNET = "https://soroban-testnet.stellar.org";
-const DUMMY_SOURCE_ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
-
-export async function defaultFetchAllowance(
-  payer,
-  agent,
-  tokenContract,
-  allowanceContractId,
-  rpcUrl,
-  network
-) {
-  const server = new rpc.Server(rpcUrl);
-  const contract = new Contract(allowanceContractId);
-  const passphrase = String(network).includes("pubnet") ? Networks.PUBLIC : Networks.TESTNET;
-  const dummy = new Account(DUMMY_SOURCE_ACCOUNT, "0");
-  const tx = new TransactionBuilder(dummy, { fee: BASE_FEE, networkPassphrase: passphrase })
-    .addOperation(
-      contract.call(
-        "get_allowance",
-        new Address(payer).toScVal(),
-        new Address(agent).toScVal(),
-        new Address(tokenContract).toScVal()
-      )
-    )
-    .setTimeout(30)
-    .build();
-
-  const sim = await server.simulateTransaction(tx);
-  if (!rpc.Api.isSimulationSuccess(sim) || !sim.result?.retval) {
-    return null;
-  }
-  const native = scValToNative(sim.result.retval);
-  if (!native || typeof native !== "object") return null;
-  return {
-    payer: String(native.payer || payer),
-    agent: String(native.agent || agent),
-    token: String(native.token || tokenContract),
-    maxTotalStroops: BigInt(native.max_total ?? 0),
-    maxPerTxStroops: BigInt(native.max_per_tx ?? 0),
-    spentStroops: BigInt(native.spent ?? 0),
-    expiresAt: Number(native.expires_at ?? 0),
-    recipientFilter: native.recipient_filter ? String(native.recipient_filter) : null,
-    singleUseOnly: Boolean(native.single_use_only),
-    revoked: Boolean(native.revoked),
-  };
-}
-
-export async function defaultFetchIsLinkPaid(
-  recipient,
-  tokenContract,
-  paymentId,
-  allowanceContractId,
-  rpcUrl,
-  network
-) {
-  const server = new rpc.Server(rpcUrl);
-  const contract = new Contract(allowanceContractId);
-  const passphrase = String(network).includes("pubnet") ? Networks.PUBLIC : Networks.TESTNET;
-  const dummy = new Account(DUMMY_SOURCE_ACCOUNT, "0");
-  const tx = new TransactionBuilder(dummy, { fee: BASE_FEE, networkPassphrase: passphrase })
-    .addOperation(
-      contract.call(
-        "is_link_paid",
-        new Address(recipient).toScVal(),
-        new Address(tokenContract).toScVal(),
-        nativeToScVal(paymentId, { type: "string" })
-      )
-    )
-    .setTimeout(30)
-    .build();
-
-  const sim = await server.simulateTransaction(tx);
-  if (!rpc.Api.isSimulationSuccess(sim) || !sim.result?.retval) {
-    return false;
-  }
-  return Boolean(scValToNative(sim.result.retval));
-}
-
-export async function defaultFetchLinkTotal(
-  recipient,
-  tokenContract,
-  paymentId,
-  allowanceContractId,
-  rpcUrl,
-  network
-) {
-  try {
-    const server = new rpc.Server(rpcUrl);
-    const contract = new Contract(allowanceContractId);
-    const passphrase = String(network).includes("pubnet") ? Networks.PUBLIC : Networks.TESTNET;
-    const dummy = new Account(DUMMY_SOURCE_ACCOUNT, "0");
-    const tx = new TransactionBuilder(dummy, { fee: BASE_FEE, networkPassphrase: passphrase })
-      .addOperation(
-        contract.call(
-          "get_link_total",
-          new Address(recipient).toScVal(),
-          new Address(tokenContract).toScVal(),
-          nativeToScVal(paymentId, { type: "string" })
-        )
-      )
-      .setTimeout(30)
-      .build();
-
-    const sim = await server.simulateTransaction(tx);
-    if (!rpc.Api.isSimulationSuccess(sim) || !sim.result?.retval) {
-      return null;
-    }
-    const native = scValToNative(sim.result.retval);
-    if (!native || typeof native !== "object") return null;
-    const totalPaidStroops = extractTransferAmount(native.total_paid) ?? 0n;
-    if (totalPaidStroops <= 0n) return null;
-    return {
-      totalPaidStroops,
-      paymentCount: Number(native.payment_count ?? 0) || 0,
-      lastPaidAt: Number(native.last_paid_at ?? 0) || 0,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function extractTransferAmount(rawVal) {
-  if (typeof rawVal === "bigint") return rawVal;
-  if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
-    return BigInt(Math.trunc(rawVal));
-  }
-  if (typeof rawVal === "string" && /^\d+$/.test(rawVal)) {
-    return BigInt(rawVal);
-  }
-  if (rawVal && typeof rawVal === "object" && "amount" in rawVal) {
-    return extractTransferAmount(rawVal.amount);
-  }
-  return null;
-}
-
-async function fetchSorobanPaymentsForContract(
-  link,
-  horizonUrl,
-  rpcUrl,
-  network,
-  allowanceContractId = DEFAULT_ALLOWANCE_CONTRACT_ID
-) {
-  try {
-    const server = new rpc.Server(rpcUrl);
-    const latest = await server.getLatestLedger();
-    let oldest = Math.max(1, latest.sequence - 17280);
-    try {
-      const health = await server.getHealth();
-      if (typeof health.oldestLedger === "number" && health.oldestLedger > 0) {
-        oldest = Math.max(health.oldestLedger, latest.sequence - 120960);
-      }
-    } catch {
-      // Fallback to ~24h window when getHealth is unavailable.
-    }
-
-    const passphrase = String(network).includes("pubnet") ? Networks.PUBLIC : Networks.TESTNET;
-    const tokenContract =
-      link.assetCode === "USDC" && (!link.assetIssuer || link.assetIssuer === DEFAULT_USDC_TESTNET_ISSUER)
-        ? DEFAULT_USDC_TESTNET_CONTRACT
-        : new Asset(link.assetCode, link.assetIssuer).contractId(passphrase);
-
-    const transferTopic = xdr.ScVal.scvSymbol("transfer").toXDR("base64");
-    const toTopic = new Address(link.recipient).toScVal().toXDR("base64");
-
-    const res = await server.getEvents({
-      startLedger: oldest,
-      filters: [
-        { type: "contract", contractIds: [tokenContract], topics: [[transferTopic, "*", toTopic, "*"]] },
-        { type: "contract", contractIds: [tokenContract], topics: [[transferTopic, "*", toTopic]] },
-      ],
-      limit: 100,
-    });
-
-    const records = [];
-    const seen = new Set();
-    for (const ev of res.events || []) {
-      if (seen.has(ev.txHash)) continue;
-      seen.add(ev.txHash);
-      if (!ev.topic || ev.topic.length < 3) continue;
-      let to = "";
-      try {
-        to = String(scValToNative(ev.topic[2]));
-      } catch {
-        continue;
-      }
-      if (to !== link.recipient) continue;
-      let amountStroops = null;
-      try {
-        amountStroops = extractTransferAmount(scValToNative(ev.value));
-      } catch {
-        amountStroops = null;
-      }
-      if (amountStroops === null || amountStroops <= 0n) continue;
-      let memo = "";
-      try {
-        const txRes = await fetch(`${horizonUrl}/transactions/${ev.txHash}`);
-        if (txRes.ok) memo = (await txRes.json()).memo || "";
-      } catch {
-        memo = "";
-      }
-      let from = null;
-      try {
-        const parsedFrom = scValToNative(ev.topic[1]);
-        if (typeof parsedFrom === "string" && parsedFrom) from = parsedFrom;
-      } catch {
-        from = null;
-      }
-      records.push({
-        memo,
-        to,
-        from,
-        assetCode: link.assetCode,
-        assetIssuer: link.assetIssuer || DEFAULT_USDC_TESTNET_ISSUER,
-        amountStroops,
-        txHash: ev.txHash,
-        createdAt: Math.floor(new Date(ev.ledgerClosedAt).getTime() / 1000),
-        successful: true,
-      });
-    }
-    // Reconcile durable contract-stored LinkTotal so contract-routed payments survive RPC event pruning.
-    const onChainTotal = await defaultFetchLinkTotal(
-      link.recipient,
-      tokenContract,
-      link.paymentId,
-      allowanceContractId,
-      rpcUrl,
-      network
-    );
-    if (onChainTotal && onChainTotal.totalPaidStroops > 0n) {
-      let countedStroops = 0n;
-      for (const r of records) {
-        if (r.successful && r.memo === link.paymentId && r.to === link.recipient) {
-          countedStroops += r.amountStroops;
-        }
-      }
-      if (onChainTotal.totalPaidStroops > countedStroops) {
-        records.push({
-          memo: link.paymentId,
-          to: link.recipient,
-          assetCode: link.assetCode,
-          assetIssuer: link.assetIssuer || DEFAULT_USDC_TESTNET_ISSUER,
-          amountStroops: onChainTotal.totalPaidStroops - countedStroops,
-          txHash: "soroban-contract-state",
-          createdAt: onChainTotal.lastPaidAt,
-          successful: true,
-        });
-      }
-    }
-    return records;
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Fetch classic Horizon payments (for G...) or Soroban SAC transfer events
- * (for C...) to a link's recipient and attach each tx memo.
- */
-export async function defaultFetchHumanPayments(
-  link,
-  horizonUrl,
-  rpcUrl = DEFAULT_RPC_TESTNET,
-  network = "stellar:testnet",
-  allowanceContractId = DEFAULT_ALLOWANCE_CONTRACT_ID
-) {
-  if (typeof link.recipient === "string" && link.recipient.startsWith("C")) {
-    return fetchSorobanPaymentsForContract(link, horizonUrl, rpcUrl, network, allowanceContractId);
-  }
-  const horizon = new Horizon.Server(horizonUrl);
-  const raw = [];
-  let page;
-  try {
-    page = await horizon
-      .payments()
-      .forAccount(link.recipient)
-      .order("asc")
-      .limit(100)
-      .call();
-  } catch (err) {
-    // Unfunded / brand-new testnet accounts return 404 from Horizon -> 0 payments.
-    if (err?.response?.status === 404 || err?.status === 404) return [];
-    throw err;
-  }
-
-  const collect = (items) => {
-    for (const r of items) if (r.type === "payment") raw.push(r);
-  };
-  collect(page.records);
-  // In @stellar/stellar-sdk v13, page.next is always a function; paginate while full.
-  while (page.records.length === 100) {
-    page = await page.next();
-    collect(page.records);
-  }
-
-  const records = [];
-  for (const r of raw) {
-    const candidate =
-      r.asset_code === link.assetCode &&
-      (!link.assetIssuer || r.asset_issuer === link.assetIssuer) &&
-      r.to === link.recipient;
-    let memo = "";
-    if (candidate) {
-      const txRes = await fetch(`${horizonUrl}/transactions/${r.transaction_hash}`);
-      if (txRes.ok) memo = (await txRes.json()).memo || "";
-    }
-    records.push({
-      memo,
-      to: r.to,
-      from: typeof r.from === "string" ? r.from : null,
-      assetCode: r.asset_code,
-      assetIssuer: r.asset_issuer,
-      amountStroops: parseTokenAmount(r.amount),
-      txHash: r.transaction_hash,
-      createdAt: Math.floor(new Date(r.created_at).getTime() / 1000),
-      successful: true,
-    });
-  }
-  return records;
-}
-
-/**
- * Extract the Linkd payment link ID from an x402 onAfterSettle callback context.
- * Supports both unified `/pay/:id` URLs and legacy `/links/:id/agent-resource`.
- */
-export function extractLinkIdFromSettlementContext(ctx) {
-  const candidates = [
-    ctx?.transportContext?.request?.path,
-    ctx?.transportContext?.request?.originalUrl,
-    ctx?.paymentPayload?.resource?.url,
-  ];
-  for (const raw of candidates) {
-    if (!raw) continue;
-    const str = String(raw);
-    const agentMatch = str.match(/\/links\/([^/?#]+)\/agent-resource/);
-    if (agentMatch?.[1]) return decodeURIComponent(agentMatch[1]);
-    const payMatch = str.match(/\/pay\/([^/?#]+)/);
-    if (payMatch?.[1]) return decodeURIComponent(payMatch[1]);
-  }
-  return null;
-}
-
-/**
- * Verify a facilitator settlement tx hash directly against Stellar Horizon
- * and (when `link` is provided) confirm recipient, asset, and amount on-chain.
- */
-export async function defaultVerifySettlementTx(
-  txHash,
-  horizonUrl,
-  link = null,
-  rpcUrl = DEFAULT_RPC_TESTNET,
-  network = "stellar:testnet",
-  expectedAmountOverride = null
-) {
-  if (!txHash) return { verifiedOnChain: false, createdAt: null, payer: null };
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const res = await fetch(`${horizonUrl}/transactions/${txHash}`);
-      if (res.ok) {
-        const tx = await res.json();
-        const createdAt = tx.created_at
-          ? Math.floor(new Date(tx.created_at).getTime() / 1000)
-          : null;
-        if (!tx.successful) {
-          return { verifiedOnChain: false, createdAt, payer: null };
-        }
-        if (!link) {
-          return { verifiedOnChain: true, createdAt, payer: null };
-        }
-
-        const expectedAmount =
-          expectedAmountOverride !== null && expectedAmountOverride !== undefined
-            ? BigInt(expectedAmountOverride)
-            : BigInt(link.amountStroops);
-        const expectedRecipient = String(link.recipient);
-        const expectedAsset = String(link.assetCode || "USDC");
-        const expectedIssuer = link.assetIssuer ? String(link.assetIssuer) : null;
-
-        // 1. Check classic Horizon operations for matching payment.
-        try {
-          const opsRes = await fetch(`${horizonUrl}/transactions/${txHash}/operations?limit=100`);
-          if (opsRes.ok) {
-            const opsJson = await opsRes.json();
-            const records = opsJson?._embedded?.records || [];
-            let paidStroops = 0n;
-            let payer = null;
-            for (const op of records) {
-              if (
-                op.type === "payment" ||
-                op.type === "path_payment_strict_receive" ||
-                op.type === "path_payment_strict_send"
-              ) {
-                if (op.to !== expectedRecipient) continue;
-                if (op.asset_code !== expectedAsset) continue;
-                if (expectedIssuer && op.asset_issuer !== expectedIssuer) continue;
-                if (!payer && typeof op.from === "string" && op.from) payer = op.from;
-                paidStroops += parseTokenAmount(String(op.amount));
-              }
-            }
-            if (paidStroops >= expectedAmount) {
-              return { verifiedOnChain: true, createdAt, payer };
-            }
-          }
-        } catch {
-          // Fall through to Soroban SAC transfer check.
-        }
-
-        // 2. Check Soroban SAC transfer events in the tx's ledger (x402 ExactStellarScheme).
-        try {
-          const ledgerSeq = Number(tx.ledger);
-          if (Number.isSafeInteger(ledgerSeq) && ledgerSeq > 0) {
-            const passphrase = String(network).includes("pubnet")
-              ? Networks.PUBLIC
-              : Networks.TESTNET;
-            const tokenContract =
-              expectedAsset === "USDC" &&
-              (!expectedIssuer || expectedIssuer === DEFAULT_USDC_TESTNET_ISSUER)
-                ? DEFAULT_USDC_TESTNET_CONTRACT
-                : expectedIssuer
-                  ? new Asset(expectedAsset, expectedIssuer).contractId(passphrase)
-                  : null;
-            if (tokenContract) {
-              const server = new rpc.Server(rpcUrl);
-              const transferTopic = xdr.ScVal.scvSymbol("transfer").toXDR("base64");
-              const toTopic = new Address(expectedRecipient).toScVal().toXDR("base64");
-              const evRes = await server.getEvents({
-                startLedger: ledgerSeq,
-                endLedger: ledgerSeq + 1,
-                filters: [
-                  {
-                    type: "contract",
-                    contractIds: [tokenContract],
-                    topics: [[transferTopic, "*", toTopic, "*"]],
-                  },
-                  {
-                    type: "contract",
-                    contractIds: [tokenContract],
-                    topics: [[transferTopic, "*", toTopic]],
-                  },
-                ],
-                limit: 100,
-              });
-              let paidStroops = 0n;
-              let payer = null;
-              for (const ev of evRes.events || []) {
-                if (ev.txHash !== txHash) continue;
-                try {
-                  const amt = extractTransferAmount(scValToNative(ev.value));
-                  if (amt && amt > 0n) {
-                    paidStroops += amt;
-                    if (!payer && ev.topic && ev.topic.length > 1) {
-                      const parsedFrom = scValToNative(ev.topic[1]);
-                      if (typeof parsedFrom === "string" && parsedFrom) payer = parsedFrom;
-                    }
-                  }
-                } catch {
-                  // skip undecodable event
-                }
-              }
-              if (paidStroops >= expectedAmount) {
-                return { verifiedOnChain: true, createdAt, payer };
-              }
-            }
-          }
-        } catch {
-          // Fall through to retry/fail closed.
-        }
-
-        return { verifiedOnChain: false, createdAt, payer: null };
-      }
-    } catch {
-      // retry briefly for ledger propagation
-    }
-    await new Promise((r) => setTimeout(r, 800));
-  }
-  return { verifiedOnChain: false, createdAt: null, payer: null };
-}
-
-function sanitizeCreatorText(raw, maxLen = 160) {
-  if (!raw) return "";
-  return String(raw)
-    .replace(/[\u0000-\u001f\u007f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, maxLen);
-}
-
-function normalizeCanonicalOrigin(rawUrl) {
-  const clean = String(rawUrl || "").trim().replace(/\/+$/, "");
-  if (!clean) return "";
-  try {
-    const parsed = new URL(clean);
-    const host = parsed.hostname.toLowerCase();
-    const isLocal = host === "localhost" || host === "127.0.0.1" || host === "::1";
-    if (!isLocal && parsed.protocol === "http:") {
-      parsed.protocol = "https:";
-    }
-    return parsed.origin;
-  } catch {
-    return clean;
-  }
-}
-
-function decodePaymentResponseDetails(res) {
-  const header =
-    res.getHeader("payment-response") || res.getHeader("x-payment-response");
-  if (!header) return { txHash: null, payer: null, network: null };
-  try {
-    const raw = String(header);
-    const decoded = JSON.parse(Buffer.from(raw, "base64").toString("utf8"));
-    return {
-      txHash: decoded.transaction || decoded.txHash || decoded.hash || null,
-      payer: decoded.payer || null,
-      network: decoded.network || null,
-    };
-  } catch {
-    return { txHash: null, payer: null, network: null };
-  }
-}
-
-function decodePaymentResponseHeader(res) {
-  return decodePaymentResponseDetails(res).txHash;
-}
+const { createLink, deriveStatus, formatTokenAmount, isPayable, isValidStellarAddress, toPublicJSON } = linkdCore;
 
 /**
  * Create the Linkd Express app.
  *
  * Pure factory with zero import-time env reads so tests can inject
- * deterministic clocks, Horizon fetchers, and x402 payment middleware.
+ * deterministic clocks, Horizon fetchers, stores, and x402 payment middleware.
  */
 export function createApp(options = {}) {
   const network = options.network || "stellar:testnet";
@@ -630,170 +117,10 @@ export function createApp(options = {}) {
     ? "https://stellar.expert/explorer/public/tx"
     : "https://stellar.expert/explorer/testnet/tx";
 
-  function setNoStoreAndDiscoveryHeaders(res, paymentId = null) {
-    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
-    res.setHeader("Pragma", "no-cache");
-    if (paymentId) {
-      const enc = encodeURIComponent(paymentId);
-      res.setHeader(
-        "Link",
-        [
-          `<${canonicalWebOrigin}/api/links/${enc}/status>; rel="status"`,
-          `<${canonicalWebOrigin}/pay/${enc}>; rel="receipt"`,
-          `<${canonicalWebOrigin}/pay-with-agent>; rel="describedby"`,
-          `<${canonicalWebOrigin}/llms.txt>; rel="service-doc"`,
-        ].join(", ")
-      );
-    }
-  }
+  const setHeaders = (res, paymentId = null) =>
+    setNoStoreAndDiscoveryHeaders(res, canonicalWebOrigin, paymentId);
 
-  function buildRecipientIdentity(link, profile) {
-    const displayName = profile?.displayName
-      ? sanitizeCreatorText(profile.displayName, 80) || null
-      : null;
-    const rawHandle = profile?.handle ? sanitizeCreatorText(profile.handle, 41) : "";
-    const handle = rawHandle
-      ? rawHandle.startsWith("@")
-        ? rawHandle
-        : `@${rawHandle}`
-      : null;
-    const avatarColor = profile?.avatarColor
-      ? sanitizeCreatorText(profile.avatarColor, 32) || null
-      : null;
-    const hasIdentity = Boolean(displayName || handle);
-    const verified = Boolean(profile?.verified && hasIdentity);
-    const createdBy = link.createdBy
-      ? sanitizeCreatorText(link.createdBy, 80) || null
-      : handle || displayName || null;
-    return {
-      address: link.recipient,
-      displayName,
-      handle,
-      avatarColor,
-      verified,
-      createdBy,
-    };
-  }
-
-  async function resolveRecipientProfile(recipient) {
-    try {
-      return (await fetchRecipientProfile(recipient)) || null;
-    } catch {
-      return null;
-    }
-  }
-
-  function buildConfirmationMeta(link, derivation, recipientIdentity) {
-    const remaining =
-      derivation && typeof derivation.remainingStroops === "bigint"
-        ? derivation.remainingStroops
-        : link.amountStroops;
-    const chargeStroops =
-      remaining > 0n && remaining < link.amountStroops ? remaining : link.amountStroops;
-    const totalPaidStroops =
-      derivation && typeof derivation.totalPaidStroops === "bigint"
-        ? derivation.totalPaidStroops
-        : 0n;
-    const safeDescription = sanitizeCreatorText(link.description, 160);
-    const amountDisplay = formatTokenAmount(chargeStroops);
-    const fullAmountDisplay = formatTokenAmount(link.amountStroops);
-    const totalPaidDisplay = formatTokenAmount(totalPaidStroops);
-    const statusUrl = `${canonicalWebOrigin}/api/links/${encodeURIComponent(link.paymentId)}/status`;
-    const receiptUrl = `${canonicalWebOrigin}/pay/${encodeURIComponent(link.paymentId)}`;
-    const docsUrl = `${canonicalWebOrigin}/pay-with-agent`;
-
-    return {
-      resourceUrl: receiptUrl,
-      mimeType: "application/json",
-      description: safeDescription || "Linkd payment link",
-      chargeStroops,
-      extra: {
-        paymentId: link.paymentId,
-        description: safeDescription,
-        amountDisplay,
-        fullAmountDisplay,
-        totalPaidDisplay,
-        remainingDisplay: amountDisplay,
-        assetCode: link.assetCode,
-        assetIssuer: link.assetIssuer || usdcIssuer,
-        decimals: 7,
-        expiresAt: link.expiresAt,
-        singleUse: Boolean(link.singleUse),
-        feesSponsored: true,
-        recipientReceives: amountDisplay,
-        recipientName: recipientIdentity.displayName,
-        recipientHandle: recipientIdentity.handle,
-        recipientAvatar: recipientIdentity.avatarColor,
-        recipientVerified: recipientIdentity.verified,
-        createdBy: recipientIdentity.createdBy,
-        partialPaymentPolicy:
-          "Partial payments accumulate on-chain until full amount is reached. Current request asks for the remaining balance.",
-        overpaymentPolicy:
-          "Overpayments settle the link and excess is reported transparently in overpaid.",
-        latePaymentPolicy:
-          "Payments sent after expiresAt do not settle the link and are recorded in latePaid.",
-        untrustedFields: ["description", "recipientName", "recipientHandle"],
-        statusUrl,
-        receiptUrl,
-        docsUrl,
-      },
-    };
-  }
-
-  function buildUnifiedPaidResponse({
-    link,
-    derivation,
-    recipientIdentity,
-    txHash,
-    payer,
-    paidAt,
-    chargeStroops,
-    verifiedOnChain,
-  }) {
-    const receiptUrl = `${canonicalWebOrigin}/pay/${encodeURIComponent(link.paymentId)}`;
-    const statusUrl = `${canonicalWebOrigin}/api/links/${encodeURIComponent(link.paymentId)}/status`;
-    const explorerUrl = txHash ? `${explorerBase}/${txHash}` : null;
-    const paidAmountStroops =
-      typeof chargeStroops === "bigint" ? chargeStroops : link.amountStroops;
-    const paidAtSec = Number(paidAt || nowFn());
-    const paidAtIso = new Date(paidAtSec * 1000).toISOString();
-    const pub = toPublicJSON(link, derivation);
-    return {
-      status: "success",
-      message: "Payment settled on Stellar (Linkd x402).",
-      link: {
-        ...pub,
-        recipientProfile: recipientIdentity,
-        receiptUrl,
-        statusUrl,
-      },
-      payment: {
-        settled: true,
-        verifiedOnChain: Boolean(verifiedOnChain),
-        txHash: txHash || null,
-        payer: payer || null,
-        paidAt: paidAtIso,
-        amount: formatTokenAmount(paidAmountStroops),
-        amountStroops: paidAmountStroops.toString(),
-        assetCode: link.assetCode,
-        network,
-        explorerUrl,
-        receiptUrl,
-      },
-      agentPayment: {
-        settled: true,
-        verifiedOnChain: Boolean(verifiedOnChain),
-        txHash: txHash || null,
-        payer: payer || null,
-        paidAt: paidAtIso,
-        explorerUrl,
-        receiptUrl,
-      },
-      receiptUrl,
-      statusUrl,
-      timestamp: paidAtIso,
-    };
-  }
+  const paidResponseCtx = { canonicalWebOrigin, explorerBase, network, nowFn };
 
   app.use((req, res, next) => {
     if (allowedCorsOrigins) {
@@ -818,15 +145,16 @@ export function createApp(options = {}) {
     next();
   });
 
-  // In-memory registry of link *parameters* and per-link x402 middleware.
-  // Optional metadata store persists link parameters and tx-hash hints only.
-  // Payment completion is never stored as truth; status is always re-derived.
-  const links = new Map(); // id -> PaymentLink
-  const routeMiddlewares = new Map(); // id -> Express middleware
-  const agentSettlements = new Map(); // id -> [{ txHash, amountStroops, createdAt, verifiedOnChain }]
-  const verifiedTxCache = new Map(); // `${linkId}:${txHash}` -> { createdAt }
-  const inFlightSingleUse = new Set(); // id currently settling (prevents single-use race)
-  const createRateBuckets = new Map(); // clientIp -> number[]
+  // In-memory cache of link parameters and per-link x402 middleware.
+  // Optional metadata store persists link parameters, lock rows, and tx-hash
+  // pointers only. Payment completion is never stored as a bare boolean; status
+  // is always re-verified on-chain.
+  const links = new Map();
+  const routeMiddlewares = new Map();
+  const agentSettlements = new Map();
+  const verifiedTxCache = new Map();
+  const inFlightSingleUse = new Set();
+  const createRateBuckets = new Map();
   const rateLimitPerMinute = Number(options.rateLimitPerMinute || 30);
 
   function checkCreateRateLimit(req) {
@@ -855,7 +183,7 @@ export function createApp(options = {}) {
         ...item,
         amountStroops: BigInt(item.amountStroops),
       };
-      registerLink(restored);
+      links.set(restored.id, restored);
       if (Array.isArray(receiptList) && receiptList.length > 0) {
         const hydrated = [];
         for (const rec of receiptList) {
@@ -889,6 +217,14 @@ export function createApp(options = {}) {
       const found = await store.findById(id);
       if (!found || !found.link) return null;
       return hydrateLinkRecord(found.link, found.receipts);
+    } catch {
+      return null;
+    }
+  }
+
+  async function resolveRecipientProfile(recipient) {
+    try {
+      return (await fetchRecipientProfile(recipient)) || null;
     } catch {
       return null;
     }
@@ -985,12 +321,11 @@ export function createApp(options = {}) {
     return derivation;
   }
 
-  function registerLink(link) {
-    links.set(link.id, link);
-  }
-
   function getOrCreatePaymentMiddleware(link, derivation, recipientIdentity) {
-    const meta = buildConfirmationMeta(link, derivation, recipientIdentity);
+    const meta = buildConfirmationMeta(link, derivation, recipientIdentity, {
+      canonicalWebOrigin,
+      usdcIssuer,
+    });
     const identityKey = `${recipientIdentity.displayName || ""}|${recipientIdentity.handle || ""}|${recipientIdentity.verified ? 1 : 0}`;
     const cacheKey = `${link.id}:${meta.chargeStroops.toString()}:${identityKey}`;
     const existing = routeMiddlewares.get(cacheKey);
@@ -1063,7 +398,6 @@ export function createApp(options = {}) {
         ttlSeconds = null,
         singleUse = true,
         slug = null,
-        createdBy = null,
       } = req.body || {};
 
       const link = createLink({
@@ -1088,9 +422,7 @@ export function createApp(options = {}) {
         });
       }
 
-      if (links.size >= maxLinks) {
-        evictExpiredLinks(nowFn());
-      }
+      if (links.size >= maxLinks) evictExpiredLinks(nowFn());
       if (links.size >= maxLinks) {
         return res.status(429).json({
           error: "Link registry full",
@@ -1107,7 +439,7 @@ export function createApp(options = {}) {
           });
         }
       }
-      registerLink(link);
+      links.set(link.id, link);
       const pub = toPublicJSON(link);
       res.status(201).json({
         ...pub,
@@ -1122,7 +454,7 @@ export function createApp(options = {}) {
   app.get("/links/:id/status", async (req, res) => {
     const link = await resolveLink(req.params.id);
     if (!link) {
-      setNoStoreAndDiscoveryHeaders(res);
+      setHeaders(res);
       return res.status(404).json({
         error: "link not found",
         code: "NOT_FOUND",
@@ -1130,20 +462,18 @@ export function createApp(options = {}) {
         suggestedAction: "Verify the payment URL and link ID.",
       });
     }
-    setNoStoreAndDiscoveryHeaders(res, link.paymentId);
+    setHeaders(res, link.paymentId);
     try {
       const [derivation, profile] = await Promise.all([
         deriveLinkStatus(link),
         resolveRecipientProfile(link.recipient),
       ]);
       const recipientIdentity = buildRecipientIdentity(link, profile);
-      const now = nowFn();
-      const payable = isPayable(link, derivation, now);
-      const pub = toPublicJSON(link, derivation);
+      const payable = isPayable(link, derivation, nowFn());
       const statusUrl = `${canonicalWebOrigin}/api/links/${encodeURIComponent(link.paymentId)}/status`;
       const receiptUrl = `${canonicalWebOrigin}/pay/${encodeURIComponent(link.paymentId)}`;
       res.json({
-        ...pub,
+        ...toPublicJSON(link, derivation),
         payable,
         recipientProfile: recipientIdentity,
         receiptUrl,
@@ -1178,7 +508,7 @@ export function createApp(options = {}) {
   app.get("/links/:id", async (req, res) => {
     const link = await resolveLink(req.params.id);
     if (!link) {
-      setNoStoreAndDiscoveryHeaders(res);
+      setHeaders(res);
       return res.status(404).json({
         error: "link not found",
         code: "NOT_FOUND",
@@ -1186,7 +516,7 @@ export function createApp(options = {}) {
         suggestedAction: "Verify the payment URL and link ID.",
       });
     }
-    setNoStoreAndDiscoveryHeaders(res, link.paymentId);
+    setHeaders(res, link.paymentId);
     try {
       const [derivation, profile] = await Promise.all([
         deriveLinkStatus(link),
@@ -1221,8 +551,7 @@ export function createApp(options = {}) {
   // Dynamic x402 agent resource endpoint with strict lifecycle enforcement.
   app.get(
     "/links/:id/agent-resource",
-    // Step 0: If a human opens the raw agent-resource URL in a browser,
-    // send them to the unified /pay/:id checkout page instead of @x402/paywall HTML.
+    // Step 0: Redirect browser HTML requests to the unified /pay/:id checkout page.
     (req, res, next) => {
       const accept = String(req.headers.accept || "").toLowerCase();
       const hasPaymentHeader =
@@ -1236,11 +565,11 @@ export function createApp(options = {}) {
       }
       return next();
     },
-    // Step 1: Enforce link existence, expiry, and single-use BEFORE charging via x402.
+    // Step 1: Enforce link existence, expiry, single-use, and fail-closed locking.
     async (req, res, next) => {
       const link = await resolveLink(req.params.id);
       if (!link) {
-        setNoStoreAndDiscoveryHeaders(res);
+        setHeaders(res);
         return res.status(404).json({
           error: "link not found",
           code: "NOT_FOUND",
@@ -1248,7 +577,7 @@ export function createApp(options = {}) {
           suggestedAction: "Verify the payment URL and link ID.",
         });
       }
-      setNoStoreAndDiscoveryHeaders(res, link.paymentId);
+      setHeaders(res, link.paymentId);
       const statusUrl = `${canonicalWebOrigin}/api/links/${encodeURIComponent(link.paymentId)}/status`;
       const receiptUrl = `${canonicalWebOrigin}/pay/${encodeURIComponent(link.paymentId)}`;
       try {
@@ -1259,8 +588,7 @@ export function createApp(options = {}) {
         const recipientIdentity = buildRecipientIdentity(link, profile);
         const now = nowFn();
 
-        // Always report a paid single-use link as 409 LINK_ALREADY_PAID, even
-        // after its original expiry timestamp has passed.
+        // Paid single-use links always return 409 LINK_ALREADY_PAID, even after expiry.
         if (link.singleUse && derivation.status === "paid") {
           return res.status(409).json({
             error: "Link already settled (single-use)",
@@ -1394,9 +722,8 @@ export function createApp(options = {}) {
         });
       }
     },
-    // Step 2: Run the link's x402 ExactStellarScheme middleware for remaining balance.
-    // Wrap response methods around mw so deferred settlement returns a unified
-    // status:"paid" receipt body and Cache-Control: no-store always wins.
+    // Step 2: Run x402 ExactStellarScheme middleware for remaining balance,
+    // verify deferred settlements on-chain, and enrich trustline errors.
     (req, res, next) => {
       const link = req.linkdLink;
       const { mw, meta } = getOrCreatePaymentMiddleware(
@@ -1436,7 +763,9 @@ export function createApp(options = {}) {
         if (!restored) {
           if (chunk) {
             chunks.push(
-              Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof rest[0] === "string" ? rest[0] : "utf8")
+              Buffer.isBuffer(chunk)
+                ? chunk
+                : Buffer.from(chunk, typeof rest[0] === "string" ? rest[0] : "utf8")
             );
           }
           return true;
@@ -1451,11 +780,13 @@ export function createApp(options = {}) {
         if (restored) return realEnd(chunk, ...rest);
         if (chunk) {
           chunks.push(
-            Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof rest[0] === "string" ? rest[0] : "utf8")
+            Buffer.isBuffer(chunk)
+              ? chunk
+              : Buffer.from(chunk, typeof rest[0] === "string" ? rest[0] : "utf8")
           );
         }
         restore();
-        setNoStoreAndDiscoveryHeaders(res, link.paymentId);
+        setHeaders(res, link.paymentId);
 
         const settleInfo = decodePaymentResponseDetails(res);
         if (deferredSettlement && res.statusCode === 200 && settleInfo.txHash) {
@@ -1511,6 +842,7 @@ export function createApp(options = {}) {
                 paidAt,
                 chargeStroops,
                 verifiedOnChain: true,
+                ...paidResponseCtx,
               });
             } else {
               bodyObj = buildUnifiedPaidResponse({
@@ -1522,6 +854,7 @@ export function createApp(options = {}) {
                 paidAt,
                 chargeStroops,
                 verifiedOnChain: false,
+                ...paidResponseCtx,
               });
               bodyObj.status = "pending_verification";
               bodyObj.message =
@@ -1557,30 +890,13 @@ export function createApp(options = {}) {
         }
         const combined = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
         chunks = [];
-        // Enrich missing-trustline errors with actionable TRUSTLINE_MISSING metadata.
         if (res.statusCode >= 400 && combined) {
-          const rawText = combined.toString("utf8");
-          if (/op_no_trust|trustline_missing|trustlinemissing|missing trustline|error\(contract,\s*#13\)/i.test(rawText)) {
-            let parsedErr = {};
-            try {
-              parsedErr = JSON.parse(rawText);
-            } catch {
-              parsedErr = { error: rawText };
-            }
-            const issuer = link.assetIssuer || usdcIssuer;
-            const docsUrl = `${canonicalWebOrigin}/pay-with-agent`;
-            const enriched = Buffer.from(
-              JSON.stringify({
-                ...parsedErr,
-                code: "TRUSTLINE_MISSING",
-                retryable: false,
-                assetCode: link.assetCode,
-                assetIssuer: issuer,
-                docsUrl,
-                suggestedAction: `Enable the ${link.assetCode} trustline (issuer ${issuer}) on your Stellar wallet before paying. See ${docsUrl} for instructions.`,
-              }),
-              "utf8"
-            );
+          const enriched = maybeEnrichTrustlineError(combined.toString("utf8"), {
+            link,
+            usdcIssuer,
+            canonicalWebOrigin,
+          });
+          if (enriched) {
             res.removeHeader("etag");
             res.removeHeader("content-length");
             res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -1593,9 +909,7 @@ export function createApp(options = {}) {
 
       return mw(req, res, next);
     },
-    // Step 3: Either pre-settled middleware (verify synchronously, fail closed)
-    // or @x402/express v2 deferred settlement (Step 2 rewrites the 200 payload
-    // once @x402/express attaches PAYMENT-RESPONSE after facilitator settlement).
+    // Step 3: Verify non-deferred settlements synchronously (fail closed).
     async (req, res) => {
       const link = req.linkdLink;
       const chargeStroops = req.linkdChargeStroops || link.amountStroops;
@@ -1661,6 +975,7 @@ export function createApp(options = {}) {
           paidAt: record.createdAt,
           chargeStroops,
           verifiedOnChain: verification.verifiedOnChain,
+          ...paidResponseCtx,
         })
       );
     }

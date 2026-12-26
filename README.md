@@ -1,19 +1,17 @@
 # Linkd, Payments, one link away
 
-**Payment links for people and AI agents, on Stellar.**
+**AI agents paying your Stellar payment links, under on-chain spending limits.**
 
-Linkd turns "pay me $20" into one shareable URL. A creator makes a link
-(amount, recipient, description, expiry); anyone, a human in a browser or
-an AI agent over HTTP, pays it in USDC. Human payments (indexed memo id)
-and Soroban `LinkdAgentAllowance` payments (`LinkTotal` on-chain) verify
-purely from the Stellar ledger. Memo-less x402 Exact transfers store a
-settlement tx-hash pointer in Postgres for discovery, and every pointer
-is re-verified on Horizon/Soroban RPC rather than trusted as a stored
-"paid" boolean. Linkd is non-custodial: funds move payer -> recipient,
-and Linkd never holds them.
+Give an AI agent the **exact same URL** you send a human: `https://trylinkd.vercel.app/pay/<paymentId>`. Humans pay in a browser with email login, any Stellar wallet, or QR. AI agents pay autonomously over HTTP (x402 v2, gasless via OpenZeppelin Channels) or through our deployed Soroban `LinkdAgentAllowance` v4 contract, which enforces per-tx caps, total caps, expiry, recipient filters, revocation, and single-use replay guards **on-chain**:
+- Overspend (`12 > 10`) rejected on-chain: `Error(Contract, #7)`
+- Duplicate single-use replay rejected on-chain: `Error(Contract, #10)`
+- Post-revocation spend rejected on-chain: `Error(Contract, #5)`
 
-Built for **Stellar Hacks: Full Orbit** (submissions open 2026-12-14,
-deadline 2026-12-29).
+Human payments (indexed memo id) and Soroban `LinkdAgentAllowance` payments (`LinkTotal` on-chain) verify purely from the Stellar ledger. Memo-less x402 Exact transfers store a settlement tx-hash pointer in Postgres for discovery, and every pointer is re-verified on Horizon/Soroban RPC rather than trusted as a stored "paid" boolean. Linkd is non-custodial: funds move payer -> recipient, and Linkd never holds them.
+
+Built for **Stellar Hacks: Full Orbit** (submissions open 2026-12-14, deadline 2026-12-29).
+
+> **Fastest proof (zero secrets):** run `npm run demo:delegation` to see an agent settle a Linkd link on Stellar testnet and watch the deployed v4 contract reject an overspend, a replay, and a post-revocation spend live. See also the [live independent AI agent x402 payment (`5` Circle Testnet USDC on `ld_26edcbb8e7dcd003`)](https://stellar.expert/explorer/testnet/tx/77e58dd2fa169fa7515c6bb25846d090dc587cc50734ad3af247a95f04201047).
 
 > Status: live on Stellar Testnet. See
 > ["Live deployments"](#live-deployments-stellar-testnet) and
