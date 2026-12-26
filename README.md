@@ -249,5 +249,3 @@ npm run dev          # http://localhost:3000
   that needs it, so judges can install, test, and build with zero secrets.
 - **Chain is the only truth.** See `packages/linkd-core` `deriveStatus`
   and `contracts/agent-allowance`.
-
-See [`AGENTS.md`](./AGENTS.md), [`brief.md`](./brief.md), and [`rules.md`](./rules.md) for the full build spec and invariants.

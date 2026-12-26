@@ -3,7 +3,7 @@
 Linkd is a startup product in public testnet beta: payment links for
 people and AI agents on Stellar. Agents with wallets pay Linkd users
 through links/endpoints; humans pay the same links in a browser.
-Read `AGENTS.md` first, it is the product source of truth.
+Read `README.md` first for architecture, live endpoints, and how to run each tier.
 
 ## Run it
 
@@ -34,4 +34,4 @@ Without it the web app runs in a clearly-labelled preview mode.
 ## Pull requests
 
 - Keep PRs small and green: `npm test` + web build must pass.
-- Update README/AGENTS.md when behavior or setup changes.
+- Update `README.md` when behavior or setup changes.
