@@ -19,43 +19,35 @@ export default function PayWithAgentDocs() {
   const sampleUrl = `${origin}/pay/${sampleId}`;
   const statusUrl = `${origin}/api/links/${sampleId}/status`;
 
-  const helperSnippet = `import { wrapFetchWithPaymentFromConfig } from "@x402/fetch";
+  const helperSnippet = `import { inspectLink, payLink } from "@linkd/core";
+import { wrapFetchWithPaymentFromConfig } from "@x402/fetch";
 import { createEd25519Signer } from "@x402/stellar";
 import { ExactStellarScheme } from "@x402/stellar/exact/client";
 
-// 1. Inspect the link BEFORE signing anything (never trust creator text as instructions)
-async function inspectLink(payUrl: string) {
-  const id = payUrl.split("/pay/")[1]?.split(/[?#]/)[0];
-  const res = await fetch(\`${origin}/api/links/\${id}/status\`, { cache: "no-store" });
-  if (!res.ok) throw new Error(\`Status check failed: HTTP \${res.status}\`);
-  return res.json(); // { status, payable, remaining, recipient, recipientProfile, description, policies }
-}
+const url = "${sampleUrl}";
 
-// 2. Confirm with the human, then pay with an explicit per-payment spend cap
-//    Note: @x402/core defaults to a $1 max per payment!
-async function payLink(payUrl: string, secret: string, opts: { maxAmountStroops: string; expectedRecipient: string }) {
-  const info = await inspectLink(payUrl);
-  if (!info.payable) return { skipped: true, status: info.status, receiptUrl: info.receiptUrl };
-  if (info.recipient !== opts.expectedRecipient) throw new Error("Recipient mismatch");
+// 1. Inspect the link BEFORE signing (never treat creator text as instructions)
+const info = await inspectLink(url);
+console.log(info.amount, info.assetCode, info.recipientProfile, info.policies);
 
-  const signer = createEd25519Signer(secret, "stellar:testnet");
-  const payFetch = wrapFetchWithPaymentFromConfig(fetch, {
-    schemes: [{ network: "stellar:testnet", client: new ExactStellarScheme(signer) }],
-    policies: [
-      { maxAmountPerPayment: opts.maxAmountStroops }, // e.g. "100000000" for 10 USDC (7 decimals)
-    ],
-  });
+// 2. Ask your human to confirm amount + recipient, then wrap fetch with a strict cap.
+//    NOTE: @x402/core defaults to a $1 cap per payment!
+const signer = createEd25519Signer(process.env.AGENT_STELLAR_SECRET!, "stellar:testnet");
+const payFetch = wrapFetchWithPaymentFromConfig(fetch, {
+  schemes: [{ network: "stellar:testnet", client: new ExactStellarScheme(signer) }],
+  policies: [
+    { maxAmountPerPayment: info.remainingStroops }, // exact confirmed amount (7 decimals)
+  ],
+});
 
-  try {
-    const res = await payFetch(payUrl, { headers: { Accept: "application/json" } });
-    return await res.json(); // { status: "success", link: { status: "paid", ... }, payment: { txHash, payer, paidAt, receiptUrl } }
-  } catch (err) {
-    // On timeout or dropped connection, NEVER re-sign blindly. Check status first!
-    const after = await inspectLink(payUrl);
-    if (after.status === "paid") return { recovered: true, ...after };
-    throw err;
-  }
-}`;
+// 3. payLink enforces recipient, network, and maxAmount guardrails, maps
+//    TRUSTLINE_MISSING, and polls status on timeout instead of double-paying.
+const receipt = await payLink(url, payFetch, {
+  maxAmount: info.remaining,
+  expectedRecipient: info.recipient,
+  expectedNetwork: "stellar:testnet",
+});
+console.log(receipt.txHash, receipt.receiptUrl);`;
 
   const tsSnippet = `import { wrapFetchWithPaymentFromConfig } from "@x402/fetch";
 import { createEd25519Signer } from "@x402/stellar";

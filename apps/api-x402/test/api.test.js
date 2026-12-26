@@ -898,4 +898,47 @@ describe("api-x402 lifecycle and verification", () => {
       await srv.close();
     }
   });
+
+  it("enriches missing-trustline errors with TRUSTLINE_MISSING and preserves unicode descriptions", async () => {
+    const { app } = createApp({
+      webAppUrl: "https://trylinkd.vercel.app",
+      fetchHumanPayments: async () => [],
+      verifySettlementTx: async () => ({ verifiedOnChain: false, createdAt: null }),
+      createPaymentMiddleware: () => (_req, res) => {
+        return res.status(402).json({
+          error: "Transaction simulation failed: op_no_trust",
+        });
+      },
+    });
+
+    const srv = await startTestServer(app);
+    try {
+      const createRes = await fetch(`${srv.baseUrl}/links`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          recipient: RECIPIENT,
+          amount: "3",
+          description: "Café beans ☕ 🫘",
+          singleUse: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.description, "Café beans ☕ 🫘");
+
+      const r = await fetch(`${srv.baseUrl}/links/${created.id}/agent-resource`);
+      assert.equal(r.status, 402);
+      assert.match(r.headers.get("cache-control") || "", /no-store/i);
+      const body = await r.json();
+      assert.equal(body.code, "TRUSTLINE_MISSING");
+      assert.equal(body.retryable, false);
+      assert.equal(body.assetCode, "USDC");
+      assert.ok(body.assetIssuer);
+      assert.equal(body.docsUrl, "https://trylinkd.vercel.app/pay-with-agent");
+      assert.match(body.suggestedAction, /trustline/i);
+    } finally {
+      await srv.close();
+    }
+  });
 });

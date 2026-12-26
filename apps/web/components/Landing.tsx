@@ -131,7 +131,8 @@ export default function Landing() {
 </div>
 <pre id={"term"} aria-label={"Example: curl command returning HTTP 402"} />
 <div className={"tfoot"}>
-<button className={"btn"} data-copy={"curl -i https://trylinkd.vercel.app/pay/ld_your_link"}>{"Copy command"}</button>
+<button className={"btn"} data-copy={"curl -i -H \"Accept: application/json\" https://trylinkd.vercel.app/pay/ld_your_link"}>{"Copy command"}</button>
+<a className={"btn"} href={"/pay-with-agent"}>{"Agent setup guide"}</a>
 <button className={"btn"} id={"replay"}>{"Replay"}</button>
 </div>
 </div>
@@ -211,7 +212,8 @@ export default function Landing() {
 </div>
 <div>
 <b>{"Developers"}</b>
-<a href={"#agents"}>{"AI agents"}</a>
+<a href={"/pay-with-agent"}>{"Pay with agent"}</a>
+<a href={"/openapi.json"}>{"OpenAPI"}</a>
 <a href={"#security"}>{"Contract"}</a>
 </div>
 <div>

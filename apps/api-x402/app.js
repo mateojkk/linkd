@@ -1411,6 +1411,37 @@ export function createApp(options = {}) {
         }
         const combined = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
         chunks = [];
+        // Enrich missing-trustline errors with actionable TRUSTLINE_MISSING metadata.
+        if (res.statusCode >= 400 && combined) {
+          const rawText = combined.toString("utf8");
+          if (/op_no_trust|trustline_missing|trustlinemissing|missing trustline|error\(contract,\s*#13\)/i.test(rawText)) {
+            let parsedErr = {};
+            try {
+              parsedErr = JSON.parse(rawText);
+            } catch {
+              parsedErr = { error: rawText };
+            }
+            const issuer = link.assetIssuer || usdcIssuer;
+            const docsUrl = `${canonicalWebOrigin}/pay-with-agent`;
+            const enriched = Buffer.from(
+              JSON.stringify({
+                ...parsedErr,
+                code: "TRUSTLINE_MISSING",
+                retryable: false,
+                assetCode: link.assetCode,
+                assetIssuer: issuer,
+                docsUrl,
+                suggestedAction: `Enable the ${link.assetCode} trustline (issuer ${issuer}) on your Stellar wallet before paying. See ${docsUrl} for instructions.`,
+              }),
+              "utf8"
+            );
+            res.removeHeader("etag");
+            res.removeHeader("content-length");
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.setHeader("Content-Length", String(enriched.length));
+            return realEnd(enriched);
+          }
+        }
         return realEnd(combined);
       };
 

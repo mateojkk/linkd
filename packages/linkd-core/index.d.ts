@@ -86,3 +86,64 @@ export declare function toPublicJSON(
   link: PaymentLink,
   derivation?: Derivation | null
 ): Record<string, unknown>;
+
+export interface RecipientProfile {
+  address: string;
+  displayName: string | null;
+  handle: string | null;
+  avatarColor?: string | null;
+  verified: boolean;
+  createdBy?: string | null;
+}
+
+export interface InspectedLink {
+  source: "status" | "x402";
+  paymentId: string;
+  url: string;
+  statusUrl: string;
+  receiptUrl: string;
+  docsUrl: string;
+  status: LinkStatus | string;
+  payable: boolean;
+  amount: string;
+  amountStroops: string;
+  totalPaid: string;
+  remaining: string;
+  remainingStroops: string;
+  assetCode: string;
+  assetIssuer: string | null;
+  decimals: number;
+  network: string | null;
+  recipient: string;
+  recipientProfile: RecipientProfile | null;
+  description: string;
+  expiresAt: number | null;
+  singleUse: boolean;
+  feesSponsored: boolean;
+  policies: Record<string, unknown> | null;
+  untrustedFields: string[];
+  settledByTxHash: string | null;
+  payingTxHashes: string[];
+}
+
+export interface InspectLinkOptions {
+  fetchFn?: typeof fetch;
+}
+
+export interface PayLinkOptions {
+  maxAmount?: string | bigint;
+  expectedRecipient?: string;
+  expectedNetwork?: string;
+  fetchFn?: typeof fetch;
+}
+
+export declare function inspectLink(
+  url: string,
+  opts?: InspectLinkOptions
+): Promise<InspectedLink>;
+
+export declare function payLink(
+  url: string,
+  payFetch: typeof fetch | { payFetch: typeof fetch },
+  opts?: PayLinkOptions
+): Promise<Record<string, unknown>>;

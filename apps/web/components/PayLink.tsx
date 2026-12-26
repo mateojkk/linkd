@@ -195,6 +195,8 @@ type Status = {
   lateStroops?: bigint;
   duplicateStroops?: bigint;
   settledByTxHash: string | null;
+  settledByPayer?: string | null;
+  settledAt?: number | null;
 };
 
 function truncateAddress(addr: string): string {
@@ -733,6 +735,36 @@ export default function PayLink({
                   ? ` to ${recipientInfo.handle || recipientInfo.displayName}`
                   : ""}
               </div>
+              {(status.settledByPayer || status.settledAt) && (
+                <div className="xs" style={{ lineHeight: 1.55, marginTop: 4 }}>
+                  {status.settledByPayer && (
+                    <>
+                      Payer:{" "}
+                      <a
+                        className="mono"
+                        href={explorerAddressUrl(status.settledByPayer)}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ textDecoration: "underline" }}
+                      >
+                        {truncateAddress(status.settledByPayer)}
+                      </a>
+                    </>
+                  )}
+                  {status.settledByPayer && status.settledAt ? " · " : ""}
+                  {status.settledAt && (
+                    <>
+                      Paid:{" "}
+                      {new Date(status.settledAt * 1000).toLocaleString(undefined, {
+                        month: "short",
+                        day: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </>
+                  )}
+                </div>
+              )}
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginTop: 8 }}>
                 {status.settledByTxHash && (
                   <a
@@ -1286,8 +1318,17 @@ export default function PayLink({
               </div>
               <p className="xs muted" style={{ margin: 0, lineHeight: 1.55 }}>
                 Need testnet USDC or a quickstart?{" "}
+                <a
+                  href="https://faucet.circle.com"
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ textDecoration: "underline" }}
+                >
+                  Circle faucet
+                </a>{" "}
+                or{" "}
                 <a href="/pay-with-agent" target="_blank" rel="noreferrer" style={{ textDecoration: "underline" }}>
-                  Open the agent setup guide
+                  agent setup guide
                 </a>
                 . Manual fallback: pay{" "}
                 <span className="mono">{truncateAddress(link.recipient)}</span> with memo{" "}

@@ -133,13 +133,14 @@ export function paymentLinkRowToPublic(row: PaymentLinkRow) {
   const rawHints = Array.isArray(row.agent_settlement_tx_hashes)
     ? row.agent_settlement_tx_hashes
     : [];
-  const agentSettlements: Array<{ txHash: string; createdAt: number }> = [];
+  const agentSettlements: Array<{ txHash: string; payer?: string | null; createdAt: number }> = [];
   for (const item of rawHints) {
     if (item && typeof item === "object" && "txHash" in item) {
-      const rec = item as { txHash?: unknown; createdAt?: unknown };
+      const rec = item as { txHash?: unknown; payer?: unknown; createdAt?: unknown };
       if (typeof rec.txHash === "string" && rec.txHash.trim()) {
         agentSettlements.push({
           txHash: rec.txHash.trim(),
+          payer: typeof rec.payer === "string" && rec.payer.trim() ? rec.payer.trim() : null,
           createdAt: Number(rec.createdAt || 0),
         });
       }

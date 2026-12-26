@@ -14,6 +14,7 @@
  */
 
 const { randomBytes } = require("crypto");
+const { createAgentHelpers } = require("./agent.js");
 
 /* ------------------------------------------------------------------ */
 /* Errors                                                              */
@@ -296,6 +297,12 @@ function toPublicJSON(link, derivation) {
   };
 }
 
+const { inspectLink, payLink } = createAgentHelpers({
+  LinkdError,
+  parseTokenAmount,
+  formatTokenAmount,
+});
+
 module.exports = {
   LinkdError,
   STROOPS_PER_TOKEN,
@@ -311,4 +318,6 @@ module.exports = {
   deriveStatus,
   isPayable,
   toPublicJSON,
+  inspectLink,
+  payLink,
 };

@@ -351,6 +351,7 @@ type NormalizedPayment = {
   txHash: string;
   createdAt: number;
   successful: boolean;
+  from?: string;
 };
 
 /** Fetch recipient payments from Horizon and/or Soroban RPC for @linkd/core. */
@@ -403,6 +404,7 @@ export async function fetchLinkPayments(
       records.push({
         memo,
         to: r.to as string,
+        from: typeof r.from === "string" ? r.from : undefined,
         assetCode: r.asset_code as string,
         assetIssuer: (r.asset_issuer as string) || "",
         amountStroops: parseTokenAmount(r.amount as string),
@@ -435,6 +437,7 @@ export async function fetchLinkPayments(
       records.push({
         memo: eventMemos[idx],
         to: ev.to,
+        from: ev.from,
         assetCode: link.assetCode,
         assetIssuer: link.assetIssuer || (link.assetCode === "USDC" ? TESTNET_USDC_ISSUER : ""),
         amountStroops: ev.amountStroops,
@@ -550,7 +553,7 @@ export async function fetchLinkPayments(
       });
       if (metaRes.ok) {
         const meta = (await metaRes.json().catch(() => null)) as {
-          agentSettlements?: Array<{ txHash?: unknown; createdAt?: unknown }>;
+          agentSettlements?: Array<{ txHash?: unknown; payer?: unknown; createdAt?: unknown }>;
         } | null;
         const hints = Array.isArray(meta?.agentSettlements) ? meta.agentSettlements : [];
         const resolvedIssuer =
@@ -564,6 +567,7 @@ export async function fetchLinkPayments(
           records.push({
             memo: link.paymentId,
             to: link.recipient,
+            from: verified.payer || (typeof h.payer === "string" ? h.payer : undefined),
             assetCode: link.assetCode,
             assetIssuer: resolvedIssuer,
             amountStroops: verified.amountStroops,
@@ -588,7 +592,7 @@ export async function fetchLinkPayments(
 export async function verifyX402SettlementOnChain(
   txHash: string,
   link: ReturnType<typeof linkToCoreLink>
-): Promise<{ amountStroops: bigint; createdAt: number } | null> {
+): Promise<{ amountStroops: bigint; createdAt: number; payer: string | null } | null> {
   if (!txHash) return null;
   try {
     const txRes = await fetch(`${HORIZON_URL}/transactions/${encodeURIComponent(txHash)}`);
@@ -613,6 +617,7 @@ export async function verifyX402SettlementOnChain(
           _embedded?: { records?: Array<Record<string, unknown>> };
         };
         let total = 0n;
+        let payer: string | null = null;
         for (const op of opsJson._embedded?.records || []) {
           const type = String(op.type || "");
           if (
@@ -625,9 +630,10 @@ export async function verifyX402SettlementOnChain(
           if (op.to !== link.recipient) continue;
           if (op.asset_code !== link.assetCode) continue;
           if (link.assetIssuer && op.asset_issuer !== link.assetIssuer) continue;
+          if (!payer && typeof op.from === "string") payer = op.from;
           total += parseTokenAmount(String(op.amount));
         }
-        if (total > 0n) return { amountStroops: total, createdAt };
+        if (total > 0n) return { amountStroops: total, createdAt, payer };
       }
     } catch {
       // Fall through to Soroban SAC transfer event check.
@@ -660,16 +666,22 @@ export async function verifyX402SettlementOnChain(
         limit: 100,
       });
       let total = 0n;
+      let payer: string | null = null;
       for (const ev of evRes.events || []) {
         if (ev.txHash !== txHash) continue;
         try {
           const amt = extractTransferAmount(scValToNative(ev.value));
-          if (amt && amt > 0n) total += amt;
+          if (amt && amt > 0n) {
+            total += amt;
+            if (!payer && ev.topic && ev.topic.length > 1) {
+              payer = decodeTopicString(ev.topic[1]);
+            }
+          }
         } catch {
           // Skip undecodable events.
         }
       }
-      if (total > 0n) return { amountStroops: total, createdAt };
+      if (total > 0n) return { amountStroops: total, createdAt, payer };
     }
     return null;
   } catch {
@@ -720,7 +732,21 @@ export async function getContractLinkTotal(
 export async function deriveLinkStatusFromChain(p: LinkParams) {
   const link = linkToCoreLink(p);
   const payments = await fetchLinkPayments(link);
-  return deriveStatus(link, payments);
+  const derivation = deriveStatus(link, payments);
+  const settling =
+    (derivation.settledByTxHash
+      ? payments.find((rec) => rec.txHash === derivation.settledByTxHash)
+      : null) ||
+    (derivation.status === "paid" && derivation.payingTxHashes.length > 0
+      ? payments.find(
+          (rec) => rec.txHash === derivation.payingTxHashes[derivation.payingTxHashes.length - 1]
+        )
+      : null);
+  return {
+    ...derivation,
+    settledByPayer: settling?.from || null,
+    settledAt: settling?.createdAt && settling.createdAt > 0 ? settling.createdAt : null,
+  };
 }
 
 export function isTestnetNetwork(): boolean {
@@ -795,7 +821,8 @@ const HORIZON_RESULT_CODE_MESSAGES: Record<string, string> = {
   op_low_reserve:
     "Not enough XLM to cover the account reserve. Fund more testnet XLM and try again.",
   op_underfunded: "Insufficient balance to send this payment.",
-  op_no_trust: "The recipient account does not have a trustline for this asset.",
+  op_no_trust:
+    "TRUSTLINE_MISSING: The account does not have a USDC trustline enabled yet. Enable USDC (issuer GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5 on testnet) before paying.",
   op_no_destination: "The recipient account does not exist on Stellar yet.",
   tx_bad_auth:
     "Transaction signature was rejected. Check that your wallet is on the right network and account.",
