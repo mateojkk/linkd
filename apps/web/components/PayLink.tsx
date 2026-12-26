@@ -27,6 +27,7 @@ import {
   type ConnectedBrowserWallet,
 } from "@/lib/browser-wallets";
 import { fetchLinkMetadata, getConfiguredAgentApiUrl } from "@/lib/agent-api";
+import { selectAuthoritativeLink } from "@/lib/pay-link-security";
 import { useLoginWithEmail, useLoginWithPasskey } from "@privy-io/react-auth";
 import { formatTokenAmount, parseTokenAmount } from "@linkd/core";
 import AddTestFunds from "@/components/AddTestFunds";
@@ -265,45 +266,61 @@ export default function PayLink({
 
   useEffect(() => {
     let cancelled = false;
-    const params = decodeLinkHash(window.location.hash);
-    if (params && params.paymentId === paymentId) {
-      setLink(params);
-      void refresh(params);
+    // Server-side record is always authoritative. Ignore any `#hash` override
+    // when the server already knows this paymentId so nobody can swap the
+    // recipient while displaying the real creator's handle/verified badge.
+    const initialChoice = selectAuthoritativeLink({
+      paymentId,
+      serverLink: initialLink,
+      serverRecipient: initialRecipient,
+      hashLink: null,
+    });
+    if (initialChoice.source === "server" && initialChoice.link) {
+      setLink(initialChoice.link);
+      setRecipientInfo(initialChoice.recipient);
+      void refresh(initialChoice.link);
       return;
     }
-    if (initialLink && initialLink.paymentId === paymentId) {
-      setLink(initialLink);
-      void refresh(initialLink);
-      return;
-    }
-    // Short link (/pay/ld_...) with no hash: fetch link parameters only from
-    // the metadata API. Payment status is still derived live from Stellar.
+
+    // No SSR link: query the metadata API FIRST before ever considering a
+    // stateless `#hash` fallback.
     setLoading(true);
     setError("");
     void (async () => {
       const meta = await fetchLinkMetadata(getConfiguredAgentApiUrl(), paymentId);
       if (cancelled) return;
-      if (!meta || meta.paymentId !== paymentId) {
+      const serverLink: LinkParams | null =
+        meta && meta.paymentId === paymentId
+          ? {
+              paymentId: meta.paymentId,
+              recipient: meta.recipient,
+              assetCode: meta.assetCode,
+              assetIssuer: meta.assetIssuer,
+              amount: meta.amount,
+              description: meta.description,
+              expiresAt: meta.expiresAt,
+              singleUse: meta.singleUse,
+            }
+          : null;
+      const maybeProfile = (meta as { recipientProfile?: RecipientInfo | null } | null)
+        ?.recipientProfile;
+      const hashParams = decodeLinkHash(window.location.hash);
+      const chosen = selectAuthoritativeLink({
+        paymentId,
+        serverLink,
+        serverRecipient: serverLink ? (maybeProfile ?? null) : null,
+        hashLink: hashParams,
+      });
+      if (!chosen.link) {
         setError(
           "This link is missing its parameters. Open the full payment URL you received."
         );
         setLoading(false);
         return;
       }
-      const maybeProfile = (meta as { recipientProfile?: RecipientInfo | null }).recipientProfile;
-      if (maybeProfile) setRecipientInfo(maybeProfile);
-      const fetched: LinkParams = {
-        paymentId: meta.paymentId,
-        recipient: meta.recipient,
-        assetCode: meta.assetCode,
-        assetIssuer: meta.assetIssuer,
-        amount: meta.amount,
-        description: meta.description,
-        expiresAt: meta.expiresAt,
-        singleUse: meta.singleUse,
-      };
-      setLink(fetched);
-      void refresh(fetched);
+      setLink(chosen.link);
+      setRecipientInfo(chosen.recipient);
+      void refresh(chosen.link);
     })();
     return () => {
       cancelled = true;

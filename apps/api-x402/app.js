@@ -1077,7 +1077,7 @@ export function createApp(options = {}) {
         ttlSeconds,
         singleUse,
         slug,
-        createdBy: createdBy ? sanitizeCreatorText(createdBy, 80) || null : null,
+        createdBy: null,
         now: nowFn(),
       });
 
@@ -1307,6 +1307,11 @@ export function createApp(options = {}) {
         }
 
         if (link.singleUse) {
+          const hasPaymentAttempt = Boolean(
+            req.headers["payment-signature"] ||
+              req.headers["x-payment"] ||
+              req.headers["x-test-pay"]
+          );
           if (inFlightSingleUse.has(link.id)) {
             return res.status(409).json({
               error: "Link settlement already in progress",
@@ -1322,8 +1327,36 @@ export function createApp(options = {}) {
               },
             });
           }
+          let distributedLockAcquired = false;
+          if (hasPaymentAttempt && typeof store.acquireSingleUseLock === "function") {
+            const acquired = await store.acquireSingleUseLock(link.id, 30).catch(() => true);
+            if (!acquired) {
+              return res.status(409).json({
+                error: "Link settlement already in progress",
+                code: "LINK_SETTLEMENT_IN_PROGRESS",
+                retryable: true,
+                suggestedAction:
+                  "Wait a few seconds and poll statusUrl. Never create a fresh payment signature blindly.",
+                statusUrl,
+                receiptUrl,
+                link: {
+                  ...toPublicJSON(link, derivation),
+                  recipientProfile: recipientIdentity,
+                },
+              });
+            }
+            distributedLockAcquired = true;
+          }
           inFlightSingleUse.add(link.id);
-          const release = () => inFlightSingleUse.delete(link.id);
+          let released = false;
+          const release = () => {
+            if (released) return;
+            released = true;
+            inFlightSingleUse.delete(link.id);
+            if (distributedLockAcquired && typeof store.releaseSingleUseLock === "function") {
+              void store.releaseSingleUseLock(link.id).catch(() => undefined);
+            }
+          };
           res.once("finish", release);
           res.once("close", release);
         }
@@ -1409,40 +1442,83 @@ export function createApp(options = {}) {
 
         const settleInfo = decodePaymentResponseDetails(res);
         if (deferredSettlement && res.statusCode === 200 && settleInfo.txHash) {
-          const paidAt = nowFn();
-          const settledDerivation = deriveStatus(
-            link,
-            [
-              ...(req.linkdPriorPayments || []),
-              {
-                memo: link.paymentId,
-                to: link.recipient,
-                assetCode: link.assetCode,
-                assetIssuer: link.assetIssuer,
-                amountStroops: req.linkdChargeStroops || link.amountStroops,
+          const chargeStroops = req.linkdChargeStroops || link.amountStroops;
+          void (async () => {
+            const cacheKey = `${link.id}:${settleInfo.txHash}`;
+            const cached = verifiedTxCache.get(cacheKey);
+            let verifiedOnChain = Boolean(cached);
+            let paidAt = cached?.createdAt || nowFn();
+            let payer = cached?.payer || settleInfo.payer || null;
+
+            if (!verifiedOnChain) {
+              const verification = await verifySettlementTx(
+                settleInfo.txHash,
+                link,
+                chargeStroops
+              ).catch(() => ({ verifiedOnChain: false, createdAt: null, payer: null }));
+              verifiedOnChain = Boolean(verification?.verifiedOnChain);
+              if (verification?.createdAt) paidAt = verification.createdAt;
+              if (!payer && verification?.payer) payer = verification.payer;
+              if (verifiedOnChain) {
+                if (verifiedTxCache.size > 5000) verifiedTxCache.clear();
+                verifiedTxCache.set(cacheKey, { createdAt: paidAt, payer });
+              }
+            }
+
+            let bodyObj;
+            if (verifiedOnChain) {
+              const settledDerivation = deriveStatus(
+                link,
+                [
+                  ...(req.linkdPriorPayments || []),
+                  {
+                    memo: link.paymentId,
+                    to: link.recipient,
+                    from: payer,
+                    assetCode: link.assetCode,
+                    assetIssuer: link.assetIssuer,
+                    amountStroops: chargeStroops,
+                    txHash: settleInfo.txHash,
+                    createdAt: paidAt,
+                    successful: true,
+                  },
+                ],
+                paidAt
+              );
+              bodyObj = buildUnifiedPaidResponse({
+                link,
+                derivation: settledDerivation,
+                recipientIdentity: req.linkdRecipientIdentity,
                 txHash: settleInfo.txHash,
-                createdAt: paidAt,
-                successful: true,
-              },
-            ],
-            paidAt
-          );
-          const bodyObj = buildUnifiedPaidResponse({
-            link,
-            derivation: settledDerivation,
-            recipientIdentity: req.linkdRecipientIdentity,
-            txHash: settleInfo.txHash,
-            payer: settleInfo.payer,
-            paidAt,
-            chargeStroops: req.linkdChargeStroops || link.amountStroops,
-            verifiedOnChain: true,
-          });
-          const bodyBuf = Buffer.from(JSON.stringify(bodyObj), "utf8");
-          res.removeHeader("etag");
-          res.removeHeader("content-length");
-          res.setHeader("Content-Type", "application/json; charset=utf-8");
-          res.setHeader("Content-Length", String(bodyBuf.length));
-          return realEnd(bodyBuf);
+                payer,
+                paidAt,
+                chargeStroops,
+                verifiedOnChain: true,
+              });
+            } else {
+              bodyObj = buildUnifiedPaidResponse({
+                link,
+                derivation: req.linkdDerivation,
+                recipientIdentity: req.linkdRecipientIdentity,
+                txHash: settleInfo.txHash,
+                payer,
+                paidAt,
+                chargeStroops,
+                verifiedOnChain: false,
+              });
+              bodyObj.status = "pending_verification";
+              bodyObj.message =
+                "Facilitator submitted settlement; on-chain confirmation is still propagating. Poll statusUrl before retrying.";
+            }
+
+            const bodyBuf = Buffer.from(JSON.stringify(bodyObj), "utf8");
+            res.removeHeader("etag");
+            res.removeHeader("content-length");
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.setHeader("Content-Length", String(bodyBuf.length));
+            realEnd(bodyBuf);
+          })();
+          return res;
         }
 
         if (pendingWriteHeadArgs) {
@@ -1644,7 +1720,7 @@ export function createApp(options = {}) {
   async function recordVerifiedSettlement(
     linkId,
     txHash,
-    verifiedFromFacilitator = false,
+    optionsOrAllowHint = false,
     settlementMeta = {}
   ) {
     await ensureHydrated();
@@ -1653,25 +1729,38 @@ export function createApp(options = {}) {
     const existing = agentSettlements.get(linkId) || [];
     if (existing.some((r) => r.txHash === txHash)) return existing;
 
+    const allowUnverifiedHint =
+      typeof optionsOrAllowHint === "object" && optionsOrAllowHint !== null
+        ? Boolean(optionsOrAllowHint.allowUnverifiedHint)
+        : Boolean(optionsOrAllowHint);
+
     const amountStroops =
       settlementMeta && settlementMeta.amountStroops !== null && settlementMeta.amountStroops !== undefined
         ? BigInt(settlementMeta.amountStroops)
         : link.amountStroops;
-    const payer = settlementMeta?.payer ? String(settlementMeta.payer) : null;
+    const initialPayer = settlementMeta?.payer ? String(settlementMeta.payer) : null;
 
-    const verification = verifiedFromFacilitator
-      ? { verifiedOnChain: true, createdAt: nowFn() }
-      : await verifySettlementTx(txHash, link, amountStroops);
-    if (!verification.verifiedOnChain) return null;
+    // Always verify on-chain; never bypass verification based on facilitator callbacks alone.
+    const verification = await verifySettlementTx(txHash, link, amountStroops).catch(() => ({
+      verifiedOnChain: false,
+      createdAt: null,
+      payer: null,
+    }));
+    const verifiedOnChain = Boolean(verification?.verifiedOnChain);
+    if (!verifiedOnChain && !allowUnverifiedHint) return null;
 
+    const payer = initialPayer || verification?.payer || null;
     const record = {
       txHash: String(txHash),
       payer,
       amountStroops,
-      createdAt: verification.createdAt || nowFn(),
-      verifiedOnChain: true,
+      createdAt: verification?.createdAt || nowFn(),
+      verifiedOnChain,
     };
-    verifiedTxCache.set(`${link.id}:${record.txHash}`, { createdAt: record.createdAt });
+    if (verifiedOnChain) {
+      if (verifiedTxCache.size > 5000) verifiedTxCache.clear();
+      verifiedTxCache.set(`${link.id}:${record.txHash}`, { createdAt: record.createdAt, payer });
+    }
     const next = [...existing, record];
     agentSettlements.set(linkId, next);
     if (typeof store.appendReceipt === "function") {
@@ -1680,7 +1769,7 @@ export function createApp(options = {}) {
         payer: record.payer,
         amountStroops: record.amountStroops.toString(),
         createdAt: record.createdAt,
-        verifiedOnChain: true,
+        verifiedOnChain,
       });
     }
     return next;

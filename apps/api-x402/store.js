@@ -52,6 +52,11 @@ CREATE TABLE IF NOT EXISTS payment_links (
   created_at BIGINT NOT NULL,
   agent_settlement_tx_hashes JSONB NOT NULL DEFAULT '[]'::jsonb
 );
+
+CREATE TABLE IF NOT EXISTS link_settlement_locks (
+  link_id TEXT PRIMARY KEY,
+  locked_until BIGINT NOT NULL
+);
 `;
 
 function needsSsl(connectionString) {
@@ -203,6 +208,27 @@ function createPostgresStore(connectionString) {
         `UPDATE payment_links SET agent_settlement_tx_hashes = $2::jsonb WHERE id = $1`,
         [linkId, JSON.stringify(next)]
       );
+    },
+
+    async acquireSingleUseLock(linkId, ttlSeconds = 30) {
+      await ensureSchema();
+      const nowSec = Math.floor(Date.now() / 1000);
+      const lockedUntil = nowSec + Math.max(5, Number(ttlSeconds || 30));
+      const res = await getPool().query(
+        `INSERT INTO link_settlement_locks (link_id, locked_until)
+         VALUES ($1, $2)
+         ON CONFLICT (link_id) DO UPDATE
+           SET locked_until = EXCLUDED.locked_until
+           WHERE link_settlement_locks.locked_until < $3
+         RETURNING link_id`,
+        [linkId, lockedUntil, nowSec]
+      );
+      return res.rowCount > 0;
+    },
+
+    async releaseSingleUseLock(linkId) {
+      await ensureSchema();
+      await getPool().query(`DELETE FROM link_settlement_locks WHERE link_id = $1`, [linkId]);
     },
 
     async getRecipientProfile(recipient) {

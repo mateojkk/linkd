@@ -24,6 +24,8 @@ import {
   parseLinkIdFromInput,
   translateAllowanceContractError,
 } from "../lib/agent-x402-utils.ts";
+import { selectAuthoritativeLink } from "../lib/pay-link-security.ts";
+import { extractVerifiedIdentityFromIdPayload } from "../lib/privy-identity.ts";
 
 const require = createRequire(import.meta.url);
 const { Address, Keypair, nativeToScVal, xdr } = require("../node_modules/@stellar/stellar-sdk");
@@ -481,5 +483,96 @@ describe("agent-x402-utils", () => {
     const encoded = base64EncodeJson(sample);
     assert.deepEqual(base64DecodeJson(encoded), sample);
     assert.equal(base64DecodeJson("!!!invalid!!!"), null);
+  });
+});
+
+describe("pay-link-security", () => {
+  it("ignores hash fragment when server record exists and clears recipient on hash-only fallback", () => {
+    const serverLink = {
+      paymentId: "ld_1111222233334444",
+      recipient: "GCREATOR111111111111111111111111111111111111111111111111",
+      amount: "25",
+    };
+    const serverRecipient = {
+      displayName: "Real Creator",
+      handle: "@real",
+      verified: true,
+    };
+    const attackerHash = {
+      paymentId: "ld_1111222233334444",
+      recipient: "GATTACKER99999999999999999999999999999999999999999999999",
+      amount: "999",
+    };
+
+    const chosenServer = selectAuthoritativeLink({
+      paymentId: "ld_1111222233334444",
+      serverLink,
+      serverRecipient,
+      hashLink: attackerHash,
+    });
+    assert.equal(chosenServer.source, "server");
+    assert.equal(chosenServer.link?.recipient, serverLink.recipient);
+    assert.equal(chosenServer.link?.amount, "25");
+    assert.deepEqual(chosenServer.recipient, serverRecipient);
+
+    const chosenHash = selectAuthoritativeLink({
+      paymentId: "ld_1111222233334444",
+      serverLink: null,
+      serverRecipient,
+      hashLink: attackerHash,
+    });
+    assert.equal(chosenHash.source, "hash");
+    assert.equal(chosenHash.link?.recipient, attackerHash.recipient);
+    assert.equal(chosenHash.recipient, null);
+
+    const chosenNone = selectAuthoritativeLink({
+      paymentId: "ld_1111222233334444",
+      serverLink: null,
+      serverRecipient,
+      hashLink: { ...attackerHash, paymentId: "ld_other0000000000" },
+    });
+    assert.equal(chosenNone.source, "none");
+    assert.equal(chosenNone.link, null);
+    assert.equal(chosenNone.recipient, null);
+  });
+});
+
+describe("privy-identity verification", () => {
+  it("extracts email and Stellar wallet only from matching verified identity payload", () => {
+    const validWallet = "GDVV77NP53MYYSDTRBUVHQKCBPYWY4ZNYYSRISMKDC6CEC4YPT6UVJZO";
+
+    assert.deepEqual(extractVerifiedIdentityFromIdPayload(null, "did:privy:abc"), {
+      email: null,
+      walletAddress: null,
+      verified: false,
+    });
+
+    assert.deepEqual(
+      extractVerifiedIdentityFromIdPayload(
+        {
+          sub: "did:privy:other",
+          linked_accounts: [
+            { type: "email", address: "victim@example.com" },
+            { type: "wallet", chain_type: "stellar", address: validWallet },
+          ],
+        },
+        "did:privy:abc"
+      ),
+      { email: null, walletAddress: null, verified: false }
+    );
+
+    assert.deepEqual(
+      extractVerifiedIdentityFromIdPayload(
+        {
+          sub: "did:privy:abc",
+          linked_accounts: JSON.stringify([
+            { type: "email", address: "User@Example.com" },
+            { type: "wallet", chain_type: "stellar", address: validWallet },
+          ]),
+        },
+        "did:privy:abc"
+      ),
+      { email: "user@example.com", walletAddress: validWallet, verified: true }
+    );
   });
 });

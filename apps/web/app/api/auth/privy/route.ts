@@ -3,9 +3,10 @@ import { NextResponse } from "next/server";
 import * as jose from "jose";
 import { getSessionSecret, signSessionValue } from "@/lib/session-cookie";
 import {
-  normalizeEmail,
-  upsertPrivyUserAccount,
-} from "@/lib/smart-account-births";
+  extractVerifiedIdentityFromIdPayload,
+  fetchPrivyUserServerSide,
+} from "@/lib/privy-identity";
+import { upsertPrivyUserAccount } from "@/lib/smart-account-births";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +16,6 @@ try {
   // Older Node without setDefaultResultOrder: retries still apply.
 }
 
-const STELLAR_ADDRESS_RE = /^[GC][A-Z2-7]{55}$/;
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
 
 async function fetchJwks(appId: string): Promise<Record<string, unknown>> {
@@ -34,48 +34,15 @@ async function fetchJwks(appId: string): Promise<Record<string, unknown>> {
   throw lastError instanceof Error ? lastError : new Error("JWKS fetch failed");
 }
 
-function extractFromLinkedAccounts(raw: unknown): {
-  email: string | null;
-  walletAddress: string | null;
-} {
-  let accounts: unknown[] = [];
-  if (Array.isArray(raw)) {
-    accounts = raw;
-  } else if (typeof raw === "string") {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) accounts = parsed;
-    } catch {
-      accounts = [];
-    }
-  }
-  let email: string | null = null;
-  let walletAddress: string | null = null;
-  for (const item of accounts) {
-    if (!item || typeof item !== "object") continue;
-    const acc = item as Record<string, unknown>;
-    if (acc.type === "email" && typeof acc.address === "string" && !email) {
-      email = normalizeEmail(acc.address);
-    }
-    if (
-      acc.type === "wallet" &&
-      acc.chain_type === "stellar" &&
-      typeof acc.address === "string" &&
-      STELLAR_ADDRESS_RE.test(acc.address.trim()) &&
-      !walletAddress
-    ) {
-      walletAddress = acc.address.trim();
-    }
-  }
-  return { email, walletAddress };
-}
-
 /**
  * Exchange a verified Privy ES256 access token for Linkd's HMAC-signed
- * `linkd_party` httpOnly gate cookie and sync metadata in Postgres.
+ * `linkd_party` httpOnly gate cookie and sync verified metadata in Postgres.
  *
- * Security invariant: session cookie `sub` is ALWAYS the verified Privy JWT
- * subject (`did:privy:...`), never an untrusted address from the request body.
+ * Security invariants:
+ * - Session cookie `sub` is ALWAYS the verified Privy JWT subject (`did:privy:...`).
+ * - Email and Stellar wallet address are NEVER accepted from the request body;
+ *   they are accepted ONLY from a cryptographically verified Privy identity token
+ *   (`X-Privy-Id-Token`) or a server-side Privy API lookup (`PRIVY_APP_SECRET`).
  */
 export async function POST(request: Request) {
   const appId = process.env.NEXT_PUBLIC_PRIVY_APP_ID?.trim();
@@ -101,8 +68,6 @@ export async function POST(request: Request) {
   }
 
   let body: {
-    email?: string;
-    walletAddress?: string;
     displayName?: string;
   } = {};
   try {
@@ -128,7 +93,8 @@ export async function POST(request: Request) {
       throw new Error("Token has no subject");
     }
 
-    // Prefer verified linked_accounts from an optional signed Privy identity token.
+    // Accept email and walletAddress ONLY from a verified Privy identity token
+    // or a server-side Privy API lookup. Never trust request body claims.
     let verifiedEmail: string | null = null;
     let verifiedWallet: string | null = null;
     const idToken = request.headers.get("x-privy-id-token")?.trim() || "";
@@ -139,33 +105,40 @@ export async function POST(request: Request) {
           audience: appId,
           issuer: "privy.io",
         });
-        if (idPayload.sub === userId) {
-          const extracted = extractFromLinkedAccounts(idPayload.linked_accounts);
-          verifiedEmail = extracted.email;
-          verifiedWallet = extracted.walletAddress;
-        }
+        const extracted = extractVerifiedIdentityFromIdPayload(
+          idPayload as Record<string, unknown>,
+          userId
+        );
+        verifiedEmail = extracted.email;
+        verifiedWallet = extracted.walletAddress;
       } catch {
-        // Ignore invalid optional id token; fall through using verified access token sub.
+        // Invalid or expired identity token: do not fall back to body claims.
       }
     }
 
-    const bodyWallet =
-      typeof body.walletAddress === "string" &&
-      STELLAR_ADDRESS_RE.test(body.walletAddress.trim())
-        ? body.walletAddress.trim()
-        : null;
-    const bodyEmail = body.email ? normalizeEmail(body.email) : null;
-    const walletAddress = verifiedWallet || bodyWallet;
-    const email = verifiedEmail || bodyEmail;
+    const privyAppSecret = process.env.PRIVY_APP_SECRET?.trim() || "";
+    if ((!verifiedEmail || !verifiedWallet) && privyAppSecret) {
+      try {
+        const apiIdentity = await fetchPrivyUserServerSide(userId, appId, privyAppSecret);
+        if (!verifiedEmail && apiIdentity.email) verifiedEmail = apiIdentity.email;
+        if (!verifiedWallet && apiIdentity.walletAddress) verifiedWallet = apiIdentity.walletAddress;
+      } catch (apiErr) {
+        console.error("[linkd auth] privy server lookup warning", {
+          message: apiErr instanceof Error ? apiErr.message : String(apiErr),
+        });
+      }
+    }
+
     const displayName =
       typeof body.displayName === "string" && body.displayName.trim().length > 0
         ? body.displayName.trim().slice(0, 60)
         : undefined;
+    const identityVerified = Boolean(verifiedEmail && verifiedWallet);
 
-    if (email && walletAddress) {
+    if (verifiedEmail && verifiedWallet) {
       const upsert = await upsertPrivyUserAccount({
-        email,
-        walletAddress,
+        email: verifiedEmail,
+        walletAddress: verifiedWallet,
         privyUserId: userId,
         displayName,
       }).catch((dbErr) => {
@@ -191,6 +164,7 @@ export async function POST(request: Request) {
       userId,
       sub,
       mode: "privy",
+      identityVerified,
     });
     res.cookies.set("linkd_party", signed, {
       httpOnly: true,

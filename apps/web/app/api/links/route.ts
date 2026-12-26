@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import { createLink, isValidStellarAddress, toPublicJSON } from "@linkd/core";
 import {
   getPaymentLinkByIdOrPaymentId,
-  getRecipientProfile,
   insertPaymentLink,
   isPostgresConfigured,
   listPaymentLinksByRecipient,
@@ -177,10 +176,10 @@ export async function POST(request: Request) {
       assetCode === "USDC"
         ? "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"
         : null;
-    let resolvedCreatedBy: string | null = body.createdBy
-      ? sanitizeCreatorText(body.createdBy, 80) || null
-      : null;
-    if (!resolvedCreatedBy && session) {
+    // Never trust caller-supplied `createdBy`. Derive it solely from the
+    // authenticated server session when present.
+    let resolvedCreatedBy: string | null = null;
+    if (session) {
       try {
         const rec =
           session.mode === "privy" && session.sub.startsWith("did:privy:")
@@ -192,11 +191,6 @@ export async function POST(request: Request) {
             : rec.displayName
               ? sanitizeCreatorText(rec.displayName, 80)
               : rec.contractId;
-        } else {
-          const profile = await getRecipientProfile(String(body.recipient || ""));
-          if (profile) {
-            resolvedCreatedBy = profile.handle || profile.displayName || String(body.recipient || "");
-          }
         }
       } catch {
         // Non-fatal: link creation works even if identity lookup fails.
@@ -244,10 +238,18 @@ export async function POST(request: Request) {
       );
     }
     try {
+      const upstreamPayload = {
+        recipient: link.recipient,
+        amount: pub.amount,
+        description: link.description,
+        paymentId: link.paymentId,
+        expiresAt: link.expiresAt,
+        singleUse: link.singleUse,
+      };
       const res = await fetch(`${base}/links`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify(upstreamPayload),
         signal: AbortSignal.timeout(8000),
       });
       const data = await res.json().catch(() => ({ error: `Upstream HTTP ${res.status}` }));

@@ -37,3 +37,8 @@ CREATE TABLE IF NOT EXISTS payment_links (
   created_at BIGINT NOT NULL,
   agent_settlement_tx_hashes JSONB NOT NULL DEFAULT '[]'::jsonb
 );
+
+CREATE TABLE IF NOT EXISTS link_settlement_locks (
+  link_id TEXT PRIMARY KEY,
+  locked_until BIGINT NOT NULL
+);

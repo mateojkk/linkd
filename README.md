@@ -4,10 +4,13 @@
 
 Linkd turns "pay me $20" into one shareable URL. A creator makes a link
 (amount, recipient, description, expiry); anyone, a human in a browser or
-an AI agent over HTTP, pays it in USDC; and whether the link is paid is
-**derived from the Stellar chain itself** (indexed memo id), never from a
-database. Linkd is non-custodial: funds move payer -> recipient, and Linkd
-never holds them.
+an AI agent over HTTP, pays it in USDC. Human payments (indexed memo id)
+and Soroban `LinkdAgentAllowance` payments (`LinkTotal` on-chain) verify
+purely from the Stellar ledger. Memo-less x402 Exact transfers store a
+settlement tx-hash pointer in Postgres for discovery, and every pointer
+is re-verified on Horizon/Soroban RPC rather than trusted as a stored
+"paid" boolean. Linkd is non-custodial: funds move payer -> recipient,
+and Linkd never holds them.
 
 Built for **Stellar Hacks: Full Orbit** (submissions open 2026-12-14,
 deadline 2026-12-29).
@@ -70,10 +73,14 @@ Create link -> share https://trylinkd.vercel.app/pay/<paymentId>
   `mimeType: "application/json"`, and structured confirmation fields in
   `accepts[0].extra` (description, display amount, asset/issuer/decimals,
   expiry, single-use flag, fees sponsored, recipient identity, and policies).
-- **Indexed memo IDs & chain-only truth:** every human payment carries the
+- **Indexed memo IDs & on-chain verification:** every human payment carries the
   link's `paymentId` (`ld_...`, fits Stellar's 28-char MEMO_TEXT). Delete
-  the database and paid links still verify directly from Horizon and
-  Soroban RPC. All status endpoints return `Cache-Control: no-store`.
+  the database and human memo payments plus Soroban `LinkdAgentAllowance`
+  payments (`LinkTotal`) still verify directly from Horizon and Soroban RPC.
+  Memo-less x402 Exact transfers (`@x402/stellar`) keep their settlement
+  tx-hash pointer in the database for discovery, and every pointer is
+  re-verified directly on-chain (never trusted as a stored boolean).
+  All status endpoints return `Cache-Control: no-store`.
 - **Safe agent lifecycle & recovery:**
   - Partially paid links ask for the **remaining balance** only.
   - Paid single-use links always return `HTTP 409 LINK_ALREADY_PAID`
@@ -102,8 +109,8 @@ npm install
 npm test
 ```
 
-Runs **54 automated offline JS tests**:
-- **43 tests** across `@linkd/core` and `@linkd/api-x402`: integer stroop
+Runs **57 automated offline JS tests**:
+- **44 tests** across `@linkd/core` and `@linkd/api-x402`: integer stroop
   math, link creation, lifecycle derivation, `inspectLink`/`payLink`
   guardrails (`AMOUNT_EXCEEDS_CAP`, `RECIPIENT_MISMATCH`, `WRONG_NETWORK`,
   `TRUSTLINE_MISSING`, timeout recovery), deferred-settlement `200` paid
@@ -111,7 +118,7 @@ Runs **54 automated offline JS tests**:
   for paid expired links, `Cache-Control: no-store`, `Link` headers,
   recipient verification gating, unicode/control-char sanitization, and
   Soroban delegation reads.
-- **11 tests** in `@linkd/web` security suite: relay host-function
+- **13 tests** in `@linkd/web` security suite: relay host-function
   allowlist, Origin check, rate limit, HMAC session cookies, strict
   `LinkPaid` token verification, durable `LinkTotal` reconciliation,
   indexer proxy validation, and x402 utility parsing.
@@ -189,12 +196,12 @@ npm run dev          # http://localhost:3000
 
 | Area | Status |
 |---|---|
-| `@linkd/core` (link model, bigint stroops, lifecycle, `inspectLink` & `payLink`) | **Real**, unit-tested offline (`npm test`, 43 core/API tests) |
+| `@linkd/core` (link model, bigint stroops, lifecycle, `inspectLink` & `payLink`) | **Real**, unit-tested offline (`npm test`, 44 core/API tests) |
 | `contracts/agent-allowance` (Soroban v4 delegated spending policy + `pay_direct`) | **Real & deployed on Stellar testnet** (`CCMEUFQQIGE5KPFJUZLBXW5IUX6YLAMFSCENL2CM6ZIMOLS2CLJSLHTW`), unit-tested (`cargo test`, 8/8) and live-verified (`npm run demo:delegation`) |
 | Testnet Horizon derivation demo (Tier 2) | **Real on Stellar testnet**, verified via Horizon; uses self-issued `LINKUSD` unless `ASSET_ISSUER` is set |
 | `apps/api-x402` (x402 v2 server, unified `/pay/:id` rewrite, `no-store` status API, `TRUSTLINE_MISSING`, lifecycle guards, on-chain tx check) | **Real, deployed on Vercel, and live-verified** (`https://trylinkd-x402.vercel.app`, `facilitatorMode: "openzeppelin"`), paid live by an independent AI agent (`5` Circle Testnet USDC, `HTTP 409` replay blocked) |
 | `apps/web` (Overview + Withdraw, Links, Activity, Profile, Settings, SSR `/pay/[id]`, `/pay-with-agent`, `/openapi.json`, `/llms.txt`) | **Real & deployed on Vercel** (`https://trylinkd.vercel.app`, Privy Email OTP + embedded Stellar wallets, optional Passkeys/2FA, browser wallets, Supabase Postgres metadata, Circle Testnet USDC faucet; preview mode when `NEXT_PUBLIC_PRIVY_APP_ID` is unset) |
-| Metadata DB (`db/schema.sql`) | **Real Supabase Postgres** via `DATABASE_URL` (smart account births, user profiles, link parameters, and tx-hash hints only; zero `paid` booleans or balances). Falls back to local JSON with zero secrets for judges |
+| Metadata DB (`db/schema.sql`) | **Real Supabase Postgres** via `DATABASE_URL` (smart account births, user profiles, link parameters, settlement lock rows, and x402 tx-hash pointers for re-verification; zero `paid` booleans or balances). Falls back to local JSON with zero secrets for judges |
 
 ## Tech stack
 
@@ -247,5 +254,7 @@ npm run dev          # http://localhost:3000
   Parsing rejects >7 decimals; no float rounding anywhere.
 - **Nothing throws at import.** Missing env fails only in the feature
   that needs it, so judges can install, test, and build with zero secrets.
-- **Chain is the only truth.** See `packages/linkd-core` `deriveStatus`
-  and `contracts/agent-allowance`.
+- **On-chain verification, never stored booleans.** See `packages/linkd-core`
+  `deriveStatus` and `contracts/agent-allowance`. Human memo payments and
+  Soroban contract totals verify without any database; memo-less x402
+  tx-hash pointers are always re-verified on Horizon/Soroban RPC.

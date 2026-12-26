@@ -1030,4 +1030,86 @@ describe("api-x402 lifecycle and verification", () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("verifies deferred settlement on-chain instead of hardcoding verifiedOnChain true", async () => {
+    const now = 1_700_000_000;
+    let verifyCalls = 0;
+    const { app, recordVerifiedSettlement, agentSettlements } = createApp({
+      nowFn: () => now,
+      webAppUrl: "https://trylinkd.vercel.app",
+      deferredSettlement: true,
+      fetchHumanPayments: async () => [],
+      verifySettlementTx: async () => {
+        verifyCalls++;
+        return { verifiedOnChain: false, createdAt: null, payer: null };
+      },
+      createPaymentMiddleware: () => (req, res, next) => {
+        if (!req.headers["x-test-pay"]) {
+          return res.status(402).json({ error: "Payment required" });
+        }
+        const origEnd = res.end.bind(res);
+        res.end = (c) => {
+          const payResp = Buffer.from(
+            JSON.stringify({
+              success: true,
+              transaction: "tx_unconfirmed_deferred",
+              payer: "GAUNCONFIRMED",
+              network: "stellar:testnet",
+            }),
+            "utf8"
+          ).toString("base64");
+          res.setHeader("PAYMENT-RESPONSE", payResp);
+          res.end = origEnd;
+          return origEnd(c);
+        };
+        next();
+      },
+    });
+
+    const srv = await startTestServer(app);
+    try {
+      const created = await (
+        await fetch(`${srv.baseUrl}/links`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            recipient: RECIPIENT,
+            amount: "2",
+            paymentId: "ld_1212121212121212",
+            createdBy: "spoofed@creator",
+            singleUse: true,
+          }),
+        })
+      ).json();
+      assert.equal(created.createdBy, null);
+
+      const r200 = await fetch(`${srv.baseUrl}/links/ld_1212121212121212/agent-resource`, {
+        headers: { "x-test-pay": "1" },
+      });
+      assert.equal(r200.status, 200);
+      const body = await r200.json();
+      assert.ok(verifyCalls >= 1);
+      assert.equal(body.status, "pending_verification");
+      assert.equal(body.payment.verifiedOnChain, false);
+      assert.equal(body.link.status, "unpaid");
+
+      // recordVerifiedSettlement with allowUnverifiedHint stores verifiedOnChain: false
+      await recordVerifiedSettlement(
+        "ld_1212121212121212",
+        "tx_unconfirmed_callback",
+        { allowUnverifiedHint: true },
+        { amountStroops: 20_000_000n, payer: "GAUNCONFIRMED" }
+      );
+      const hints = agentSettlements.get("ld_1212121212121212") || [];
+      assert.equal(hints.length, 1);
+      assert.equal(hints[0].verifiedOnChain, false);
+
+      // Status derivation still reports unpaid because on-chain verification failed
+      const statusRes = await fetch(`${srv.baseUrl}/links/ld_1212121212121212/status`);
+      const statusBody = await statusRes.json();
+      assert.equal(statusBody.status, "unpaid");
+    } finally {
+      await srv.close();
+    }
+  });
 });

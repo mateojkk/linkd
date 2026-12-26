@@ -56,7 +56,7 @@ resourceServer.onAfterSettle(async (ctx) => {
     if (!ctx?.result?.success || !txHash || !recordSettlementFn) return;
     const linkId = extractLinkIdFromSettlementContext(ctx);
     if (linkId) {
-      await recordSettlementFn(linkId, txHash, true, {
+      await recordSettlementFn(linkId, txHash, { allowUnverifiedHint: true }, {
         amountStroops: ctx?.requirements?.amount
           ? BigInt(ctx.requirements.amount)
           : null,

@@ -353,10 +353,7 @@ function PrivySessionBridge({ children }: { children: ReactNode }) {
         const res = await fetch("/api/auth/privy", {
           method: "POST",
           headers,
-          body: JSON.stringify({
-            email: email || undefined,
-            walletAddress: walletAddress || undefined,
-          }),
+          body: JSON.stringify({}),
         });
         if (!res.ok) {
           syncedCookieRef.current = null;
