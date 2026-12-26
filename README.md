@@ -1,22 +1,16 @@
 # Linkd, Payments, one link away
 
-**AI agents paying your Stellar payment links, under on-chain spending limits.**
-
-Give an AI agent the **exact same URL** you send a human: `https://trylinkd.vercel.app/pay/<paymentId>`. Humans pay in a browser with email login, any Stellar wallet, or QR. AI agents pay autonomously over HTTP (x402 v2, gasless via OpenZeppelin Channels) or through our deployed Soroban `LinkdAgentAllowance` v4 contract, which enforces per-tx caps, total caps, expiry, recipient filters, revocation, and single-use replay guards **on-chain**:
-- Overspend (`12 > 10`) rejected on-chain: `Error(Contract, #7)`
-- Duplicate single-use replay rejected on-chain: `Error(Contract, #10)`
-- Post-revocation spend rejected on-chain: `Error(Contract, #5)`
-
-Human payments (indexed memo id) and Soroban `LinkdAgentAllowance` payments (`LinkTotal` on-chain) verify purely from the Stellar ledger. Memo-less x402 Exact transfers store a settlement tx-hash pointer in Postgres for discovery, and every pointer is re-verified on Horizon/Soroban RPC rather than trusted as a stored "paid" boolean. Linkd is non-custodial: funds move payer -> recipient, and Linkd never holds them.
+Linkd gives creators one non-custodial Stellar USDC payment link (`https://trylinkd.vercel.app/pay/<id>`) that works for both humans (email login, any Stellar wallet, or QR) and autonomous AI agents (x402 v2 gasless HTTP 402 via OpenZeppelin Channels). Payments move directly payer -> recipient and verify on Stellar Horizon and Soroban RPC. Linkd also ships a standalone deployed Soroban contract (`LinkdAgentAllowance` v4) and CLI demo for capped delegated agent spending on classic Stellar accounts.
 
 Built for **Stellar Hacks: Full Orbit** (submissions open 2026-12-14, deadline 2026-12-29).
 
-> **Fastest proof (zero secrets):** run `npm run demo:delegation` to see an agent settle a Linkd link on Stellar testnet and watch the deployed v4 contract reject an overspend, a replay, and a post-revocation spend live. See also the [live independent AI agent x402 payment (`5` Circle Testnet USDC on `ld_26edcbb8e7dcd003`)](https://stellar.expert/explorer/testnet/tx/77e58dd2fa169fa7515c6bb25846d090dc587cc50734ad3af247a95f04201047).
+### 60-second judge path
 
-> Status: live on Stellar Testnet. See
-> ["Live deployments"](#live-deployments-stellar-testnet) and
-> ["What is real vs fixture"](#what-is-real-vs-fixture) for an honest
-> breakdown; nothing simulated is presented as real.
+1. **Live app & real agent-paid receipt:** open https://trylinkd.vercel.app or inspect [`ld_26edcbb8e7dcd003`](https://trylinkd.vercel.app/pay/ld_26edcbb8e7dcd003) (`5` Circle Testnet USDC paid by an independent AI agent, [tx `77e58dd2...`](https://stellar.expert/explorer/testnet/tx/77e58dd2fa169fa7515c6bb25846d090dc587cc50734ad3af247a95f04201047)).
+2. **Offline tests (zero secrets):** `npm install && npm test` (`58` JS tests) and `cd contracts/agent-allowance && cargo test` (`8` Rust contract tests).
+3. **Live Soroban allowance demo (zero secrets):** `npm run demo:delegation` runs against deployed v4 contract `CCMEUFQQIGE5KPFJUZLBXW5IUX6YLAMFSCENL2CM6ZIMOLS2CLJSLHTW` and proves overspend (`Error(Contract, #7)`), replay (`#10`), and post-revocation (`#5`) rejection live.
+
+> Status: live on Stellar Testnet. See ["Live deployments"](#live-deployments-stellar-testnet), ["What is real vs fixture"](#what-is-real-vs-fixture), and ["Known limitations & design notes"](#known-limitations--design-notes) for an honest breakdown.
 
 ## Live deployments (Stellar Testnet)
 
@@ -245,6 +239,14 @@ npm run dev          # http://localhost:3000
 - Link `ld_a0d382bc223d8f32`, 20 LINKUSD to `GCHWL63CXCS7AY5XFI5PFHU3S2HV5AZ3EAQEG5MMSZAE3V4IRK36OTQY`
 - Partial payment (8, memo `ld_a0d382bc223d8f32`): https://stellar.expert/explorer/testnet/tx/071443a2bd64042125f8ab801113800ce3b8ded657cf077b2006bcb2dfcc5b10 (derived: `partial`)
 - Settling payment (12): https://stellar.expert/explorer/testnet/tx/69eee83adfed608f4472e398d07ff8d7c400d7157d2f625417eb5a8451ae0ffe (derived: `paid`)
+
+## Known limitations & design notes
+
+- **x402 and `LinkdAgentAllowance` are separate rails today:** the live web/x402 payment settles via SEP-41 SAC `transfer` through OpenZeppelin Channels, while `LinkdAgentAllowance` v4 is proven via `npm run demo:delegation` and Rust unit tests. In-app agent wallet management was removed intentionally so payers bring any external agent wallet via `/pay-with-agent`.
+- **Why a custom Soroban contract vs OpenZeppelin Smart Account policies:** `LinkdAgentAllowance` works for any standard classic `G...` Stellar account (including Privy embedded wallets and Freighter/Lobstr users) through standard SEP-41 `approve`, without requiring payers to deploy or migrate to a Soroban smart account.
+- **Single-use scope:** the x402 API enforces link-wide single-use (`409 LINK_ALREADY_PAID`). On-chain, `LinkdAgentAllowance` scopes single-use per `(payer, recipient, token, payment_id)` so a 1-stroop griefing transfer cannot block a legitimate payer from settling a link.
+- **Verification & database:** human memo payments and Soroban `LinkTotal` verify directly on-chain with zero database. Memo-less x402 Exact transfers store a settlement tx-hash pointer in Postgres for discovery, and every pointer is re-verified directly on Horizon/Soroban RPC (never trusted as a stored boolean).
+- **Testnet beta:** live on Stellar Testnet with Circle Testnet USDC and OpenZeppelin testnet Channels. Running Tier 3 locally requires your own `OZ_API_KEY` and faucet USDC; running Tier 4 locally without `NEXT_PUBLIC_PRIVY_APP_ID` starts in labelled preview mode.
 
 ## Architecture & conventions
 
