@@ -798,21 +798,25 @@ describe("api-x402 lifecycle and verification", () => {
   it("charges only the remaining balance on partially paid links and returns retryable metadata on errors", async () => {
     let now = 1_700_000_000;
     const seenPrices = [];
+    let firstPaymentId = null;
     const { app } = createApp({
       nowFn: () => now,
       webAppUrl: "https://trylinkd.vercel.app",
-      fetchHumanPayments: async (link) => [
-        {
-          memo: link.paymentId,
-          to: link.recipient,
-          assetCode: "USDC",
-          assetIssuer: link.assetIssuer,
-          amountStroops: 40_000_000n, // $4 already paid on a $10 link
-          txHash: "tx_partial_4",
-          createdAt: now - 10,
-          successful: true,
-        },
-      ],
+      fetchHumanPayments: async (link) =>
+        link.paymentId === firstPaymentId
+          ? [
+              {
+                memo: link.paymentId,
+                to: link.recipient,
+                assetCode: "USDC",
+                assetIssuer: link.assetIssuer,
+                amountStroops: 40_000_000n, // $4 already paid on a $10 link
+                txHash: "tx_partial_4",
+                createdAt: now - 10,
+                successful: true,
+              },
+            ]
+          : [],
       verifySettlementTx: async (_txHash, _link, expectedAmount) => ({
         verifiedOnChain: expectedAmount === 60_000_000n,
         createdAt: now,
@@ -848,6 +852,7 @@ describe("api-x402 lifecycle and verification", () => {
       });
       assert.equal(createRes.status, 201);
       const created = await createRes.json();
+      firstPaymentId = created.paymentId;
       assert.equal(created.description.length, 160);
 
       // 402 asks for $6 remaining, not $10
@@ -939,6 +944,90 @@ describe("api-x402 lifecycle and verification", () => {
       assert.match(body.suggestedAction, /trustline/i);
     } finally {
       await srv.close();
+    }
+  });
+
+  it("returns 409 LINK_ALREADY_PAID (not 410) for paid expired links, hides verified without name/handle, and fills settlement payer + verifiedOnChain", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "linkd-regress-"));
+    try {
+      const storagePath = path.join(tmpDir, "data.json");
+      const now = 1_700_000_500;
+      await fs.writeFile(
+        storagePath,
+        JSON.stringify({
+          links: [
+            {
+              id: "ld_0b3069129972d532",
+              paymentId: "ld_0b3069129972d532",
+              recipient: RECIPIENT,
+              assetCode: "USDC",
+              assetIssuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+              amountStroops: "100000000",
+              description: "hot beans",
+              expiresAt: now - 60, // expired AFTER it was already paid
+              singleUse: true,
+              createdBy: null,
+              createdAt: now - 3600,
+            },
+          ],
+          receipts: {
+            ld_0b3069129972d532: [
+              {
+                txHash: "tx_paid_before_expiry",
+                amountStroops: "100000000",
+                createdAt: now - 120,
+                verifiedOnChain: false,
+                payer: null,
+              },
+            ],
+          },
+        }),
+        "utf8"
+      );
+
+      const { app } = createApp({
+        storagePath,
+        nowFn: () => now,
+        webAppUrl: "https://trylinkd.vercel.app",
+        fetchHumanPayments: async () => [],
+        fetchRecipientProfile: async () => ({
+          displayName: null,
+          handle: null,
+          avatarColor: null,
+          verified: true,
+        }),
+        verifySettlementTx: async (txHash) => ({
+          verifiedOnChain: txHash === "tx_paid_before_expiry",
+          createdAt: now - 120,
+          payer: "GAPOTATO123",
+        }),
+        createPaymentMiddleware: mockPaymentMiddleware,
+      });
+
+      const srv = await startTestServer(app);
+      try {
+        // 1. Pay endpoint returns 409 LINK_ALREADY_PAID (NOT 410 LINK_EXPIRED)
+        const rPay = await fetch(`${srv.baseUrl}/links/ld_0b3069129972d532/agent-resource`);
+        assert.equal(rPay.status, 409);
+        const payBody = await rPay.json();
+        assert.equal(payBody.code, "LINK_ALREADY_PAID");
+        assert.equal(payBody.retryable, false);
+        assert.equal(payBody.link.status, "paid");
+        assert.equal(payBody.link.recipientProfile.verified, false);
+
+        // 2. Status endpoint returns verified: false (no displayName/handle) + verifiedOnChain: true + payer
+        const rStatus = await fetch(`${srv.baseUrl}/links/ld_0b3069129972d532/status`);
+        assert.equal(rStatus.status, 200);
+        const statusBody = await rStatus.json();
+        assert.equal(statusBody.status, "paid");
+        assert.equal(statusBody.recipientProfile.verified, false);
+        assert.equal(statusBody.agentSettlements[0].verifiedOnChain, true);
+        assert.equal(statusBody.agentSettlements[0].payer, "GAPOTATO123");
+      } finally {
+        await srv.close();
+      }
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
 });

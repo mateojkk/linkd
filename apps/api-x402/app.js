@@ -228,9 +228,17 @@ async function fetchSorobanPaymentsForContract(
       } catch {
         memo = "";
       }
+      let from = null;
+      try {
+        const parsedFrom = scValToNative(ev.topic[1]);
+        if (typeof parsedFrom === "string" && parsedFrom) from = parsedFrom;
+      } catch {
+        from = null;
+      }
       records.push({
         memo,
         to,
+        from,
         assetCode: link.assetCode,
         assetIssuer: link.assetIssuer || DEFAULT_USDC_TESTNET_ISSUER,
         amountStroops,
@@ -328,6 +336,7 @@ export async function defaultFetchHumanPayments(
     records.push({
       memo,
       to: r.to,
+      from: typeof r.from === "string" ? r.from : null,
       assetCode: r.asset_code,
       assetIssuer: r.asset_issuer,
       amountStroops: parseTokenAmount(r.amount),
@@ -372,7 +381,7 @@ export async function defaultVerifySettlementTx(
   network = "stellar:testnet",
   expectedAmountOverride = null
 ) {
-  if (!txHash) return { verifiedOnChain: false, createdAt: null };
+  if (!txHash) return { verifiedOnChain: false, createdAt: null, payer: null };
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const res = await fetch(`${horizonUrl}/transactions/${txHash}`);
@@ -382,10 +391,10 @@ export async function defaultVerifySettlementTx(
           ? Math.floor(new Date(tx.created_at).getTime() / 1000)
           : null;
         if (!tx.successful) {
-          return { verifiedOnChain: false, createdAt };
+          return { verifiedOnChain: false, createdAt, payer: null };
         }
         if (!link) {
-          return { verifiedOnChain: true, createdAt };
+          return { verifiedOnChain: true, createdAt, payer: null };
         }
 
         const expectedAmount =
@@ -403,6 +412,7 @@ export async function defaultVerifySettlementTx(
             const opsJson = await opsRes.json();
             const records = opsJson?._embedded?.records || [];
             let paidStroops = 0n;
+            let payer = null;
             for (const op of records) {
               if (
                 op.type === "payment" ||
@@ -412,11 +422,12 @@ export async function defaultVerifySettlementTx(
                 if (op.to !== expectedRecipient) continue;
                 if (op.asset_code !== expectedAsset) continue;
                 if (expectedIssuer && op.asset_issuer !== expectedIssuer) continue;
+                if (!payer && typeof op.from === "string" && op.from) payer = op.from;
                 paidStroops += parseTokenAmount(String(op.amount));
               }
             }
             if (paidStroops >= expectedAmount) {
-              return { verifiedOnChain: true, createdAt };
+              return { verifiedOnChain: true, createdAt, payer };
             }
           }
         } catch {
@@ -459,17 +470,24 @@ export async function defaultVerifySettlementTx(
                 limit: 100,
               });
               let paidStroops = 0n;
+              let payer = null;
               for (const ev of evRes.events || []) {
                 if (ev.txHash !== txHash) continue;
                 try {
                   const amt = extractTransferAmount(scValToNative(ev.value));
-                  if (amt && amt > 0n) paidStroops += amt;
+                  if (amt && amt > 0n) {
+                    paidStroops += amt;
+                    if (!payer && ev.topic && ev.topic.length > 1) {
+                      const parsedFrom = scValToNative(ev.topic[1]);
+                      if (typeof parsedFrom === "string" && parsedFrom) payer = parsedFrom;
+                    }
+                  }
                 } catch {
                   // skip undecodable event
                 }
               }
               if (paidStroops >= expectedAmount) {
-                return { verifiedOnChain: true, createdAt };
+                return { verifiedOnChain: true, createdAt, payer };
               }
             }
           }
@@ -477,14 +495,14 @@ export async function defaultVerifySettlementTx(
           // Fall through to retry/fail closed.
         }
 
-        return { verifiedOnChain: false, createdAt };
+        return { verifiedOnChain: false, createdAt, payer: null };
       }
     } catch {
       // retry briefly for ledger propagation
     }
     await new Promise((r) => setTimeout(r, 800));
   }
-  return { verifiedOnChain: false, createdAt: null };
+  return { verifiedOnChain: false, createdAt: null, payer: null };
 }
 
 function sanitizeCreatorText(raw, maxLen = 160) {
@@ -642,7 +660,8 @@ export function createApp(options = {}) {
     const avatarColor = profile?.avatarColor
       ? sanitizeCreatorText(profile.avatarColor, 32) || null
       : null;
-    const verified = Boolean(profile?.verified);
+    const hasIdentity = Boolean(displayName || handle);
+    const verified = Boolean(profile?.verified && hasIdentity);
     const createdBy = link.createdBy
       ? sanitizeCreatorText(link.createdBy, 80) || null
       : handle || displayName || null;
@@ -845,6 +864,7 @@ export function createApp(options = {}) {
           // deriveLinkStatus re-verifies every loaded tx hash on-chain.
           hydrated.push({
             txHash: String(rec.txHash),
+            payer: rec.payer ? String(rec.payer) : null,
             amountStroops: BigInt(rec.amountStroops || "0"),
             createdAt: Number(rec.createdAt || 0),
             verifiedOnChain: false,
@@ -904,14 +924,25 @@ export function createApp(options = {}) {
 
   async function deriveLinkStatusWithPayments(link) {
     const human = await fetchHumanPayments(link);
-    const seenHashes = new Set(human.map((p) => p.txHash).filter(Boolean));
+    const humanByHash = new Map();
+    for (const h of human) {
+      if (h.txHash) humanByHash.set(h.txHash, h);
+    }
     const hints = agentSettlements.get(link.id) || [];
     const agent = [];
     for (const p of hints) {
-      if (p.txHash && seenHashes.has(p.txHash)) continue;
+      if (p.txHash && humanByHash.has(p.txHash)) {
+        const match = humanByHash.get(p.txHash);
+        p.verifiedOnChain = true;
+        if (!p.payer && match?.from) p.payer = match.from;
+        if (!p.createdAt && match?.createdAt) p.createdAt = match.createdAt;
+        continue;
+      }
       const cacheKey = p.txHash ? `${link.id}:${p.txHash}` : "";
-      let ok = Boolean(cacheKey && verifiedTxCache.has(cacheKey));
-      let createdAt = ok ? verifiedTxCache.get(cacheKey).createdAt : p.createdAt;
+      const cached = cacheKey ? verifiedTxCache.get(cacheKey) : null;
+      let ok = Boolean(cached);
+      let createdAt = cached?.createdAt || p.createdAt;
+      let payer = cached?.payer || p.payer || null;
       if (p.txHash && !ok) {
         const expectedAmt =
           p.amountStroops && BigInt(p.amountStroops) > 0n
@@ -920,15 +951,20 @@ export function createApp(options = {}) {
         const check = await verifySettlementTx(p.txHash, link, expectedAmt);
         ok = Boolean(check.verifiedOnChain);
         if (check.createdAt) createdAt = check.createdAt;
+        if (!payer && check.payer) payer = check.payer;
         if (ok) {
           if (verifiedTxCache.size > 5000) verifiedTxCache.clear();
-          verifiedTxCache.set(cacheKey, { createdAt });
+          verifiedTxCache.set(cacheKey, { createdAt, payer });
         }
       }
       if (!ok) continue;
+      p.verifiedOnChain = true;
+      if (createdAt) p.createdAt = createdAt;
+      if (!p.payer && payer) p.payer = payer;
       agent.push({
         memo: link.paymentId,
         to: link.recipient,
+        from: payer,
         assetCode: link.assetCode,
         assetIssuer: link.assetIssuer,
         amountStroops: p.amountStroops,
@@ -1222,6 +1258,23 @@ export function createApp(options = {}) {
         ]);
         const recipientIdentity = buildRecipientIdentity(link, profile);
         const now = nowFn();
+
+        // Always report a paid single-use link as 409 LINK_ALREADY_PAID, even
+        // after its original expiry timestamp has passed.
+        if (link.singleUse && derivation.status === "paid") {
+          return res.status(409).json({
+            error: "Link already settled (single-use)",
+            code: "LINK_ALREADY_PAID",
+            retryable: false,
+            suggestedAction: "Do not retry payment. Share receiptUrl with the user.",
+            statusUrl,
+            receiptUrl,
+            link: {
+              ...toPublicJSON(link, derivation),
+              recipientProfile: recipientIdentity,
+            },
+          });
+        }
 
         if (derivation.status === "expired" || (link.expiresAt !== null && now > link.expiresAt)) {
           return res.status(410).json({

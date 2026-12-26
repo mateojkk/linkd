@@ -218,11 +218,13 @@ function createPostgresStore(connectionString) {
         );
         const row = res.rows[0];
         if (!row) return null;
+        const displayName = row.display_name ? String(row.display_name).trim() || null : null;
+        const handle = row.username ? `@${String(row.username).trim().replace(/^@+/, "")}` : null;
         return {
-          displayName: row.display_name ? String(row.display_name) : null,
-          handle: row.username ? `@${String(row.username)}` : null,
+          displayName,
+          handle,
           avatarColor: row.avatar_color ? String(row.avatar_color) : null,
-          verified: Boolean(row.verified),
+          verified: Boolean(row.verified && (displayName || handle)),
         };
       } catch {
         return null;

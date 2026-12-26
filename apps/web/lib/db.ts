@@ -279,12 +279,13 @@ export async function getRecipientProfile(
     const cleanUser = row.username
       ? sanitizeCreatorText(row.username.replace(/^@+/, ""), 40)
       : "";
+    const cleanHandle = cleanUser ? `@${cleanUser}` : null;
     return {
       address: recipient,
       displayName: displayName || null,
-      handle: cleanUser ? `@${cleanUser}` : null,
+      handle: cleanHandle,
       avatarColor: row.avatar_color ? sanitizeCreatorText(row.avatar_color, 32) : null,
-      verified: Boolean(row.verified),
+      verified: Boolean(row.verified && (displayName || cleanHandle)),
     };
   } catch {
     return null;
