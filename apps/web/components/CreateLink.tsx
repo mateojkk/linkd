@@ -1,11 +1,18 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { createLink, formatTokenAmount, generatePaymentId } from "@linkd/core";
 import { encodeLink, TESTNET_USDC_ISSUER } from "@/lib/linkd";
 import { addLink } from "@/lib/links-store";
-import { loadAppSettings, SETTINGS_CHANGED_EVENT } from "@/lib/preferences";
+import {
+  loadAppSettings,
+  loadUserProfile,
+  PROFILE_CHANGED_EVENT,
+  SETTINGS_CHANGED_EVENT,
+} from "@/lib/preferences";
 import { getConfiguredAgentApiUrl, registerAgentLink } from "@/lib/agent-api";
+import { useLinkdSession } from "@/components/Providers";
 import QrCode from "@/components/QrCode";
 
 const AMOUNT_PRESETS = ["5", "20", "50", "100"];
@@ -32,6 +39,7 @@ export default function CreateLink({
 }: {
   defaultRecipient?: string | null;
 }) {
+  const session = useLinkdSession();
   const assetCodeLabel = process.env.NEXT_PUBLIC_ASSET_CODE || "USDC";
   const [recipient, setRecipient] = useState(defaultRecipient || "");
   const [recipientEdited, setRecipientEdited] = useState(false);
@@ -43,6 +51,23 @@ export default function CreateLink({
   const [created, setCreated] = useState<CreatedResult | null>(null);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [hasPublicIdentity, setHasPublicIdentity] = useState(true);
+
+  useEffect(() => {
+    const checkIdentity = () => {
+      if (!session.userKey) {
+        setHasPublicIdentity(true);
+        return;
+      }
+      const p = loadUserProfile(session.userKey);
+      setHasPublicIdentity(
+        Boolean(p.displayName.trim() || p.username?.trim() || session.username?.trim())
+      );
+    };
+    checkIdentity();
+    window.addEventListener(PROFILE_CHANGED_EVENT, checkIdentity);
+    return () => window.removeEventListener(PROFILE_CHANGED_EVENT, checkIdentity);
+  }, [session.userKey, session.username]);
 
   // Load saved defaults from /app/settings.
   useEffect(() => {
@@ -401,6 +426,18 @@ export default function CreateLink({
             >
               Send to a different account
             </button>
+          )}
+
+          {session.authenticated && !hasPublicIdentity && (
+            <div className="banner info" role="note">
+              <span className="xs">
+                Set your display name or @handle in Profile so payers and AI agents can verify who
+                they are paying.{" "}
+                <Link href="/app/profile" style={{ textDecoration: "underline", fontWeight: 500 }}>
+                  Open Profile
+                </Link>
+              </span>
+            </div>
           )}
 
           {error && (

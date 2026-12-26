@@ -70,6 +70,7 @@ export default function ProfilePage() {
             displayName: cleanName,
             username: cleanUsername || null,
             bio: cleanBio,
+            avatarColor: session.avatar?.color || undefined,
           }),
         });
         const data = (await res.json().catch(() => ({}))) as {
@@ -97,9 +98,20 @@ export default function ProfilePage() {
     }
   }
 
+  function persistAvatarColor(hex: string) {
+    session.setAvatarColor(hex);
+    if (session.mode === "privy" && session.walletAddress) {
+      fetch("/api/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ avatarColor: hex }),
+      }).catch(() => undefined);
+    }
+  }
+
   function handleRandomizeAvatar() {
     const next = pickRandomAvatarColor(session.avatar?.color);
-    session.setAvatarColor(next);
+    persistAvatarColor(next);
   }
 
   async function copyAddress() {
@@ -173,7 +185,7 @@ export default function ProfilePage() {
                     style={{ background: hex }}
                     aria-label={`Select color ${hex}`}
                     aria-pressed={active}
-                    onClick={() => session.setAvatarColor(hex)}
+                    onClick={() => persistAvatarColor(hex)}
                   >
                     {active && <span className="swatch-check" />}
                   </button>
