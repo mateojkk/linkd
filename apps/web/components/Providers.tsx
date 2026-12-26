@@ -364,7 +364,7 @@ function PrivySessionBridge({ children }: { children: ReactNode }) {
         }
         setSessionSynced(true);
         if (walletAddress && userKey) {
-          const profRes = await fetch("/api/profile").catch(() => null);
+          const profRes = await fetch("/api/profile", { cache: "no-store" }).catch(() => null);
           if (profRes && profRes.ok) {
             const profJson = (await profRes.json().catch(() => ({}))) as {
               ok?: boolean;
@@ -377,16 +377,41 @@ function PrivySessionBridge({ children }: { children: ReactNode }) {
             };
             if (profJson.ok && profJson.profile) {
               const local = loadUserProfile(userKey);
+              const localAvatar = getOrCreateUserAvatar(userKey, userLabel);
+              const remote = profJson.profile;
+
+              // Backfill any fields saved in localStorage before Postgres sync existed.
+              const backfill: Record<string, string> = {};
+              if (!remote.displayName && local.displayName.trim()) {
+                backfill.displayName = local.displayName.trim();
+              }
+              if (!remote.username && local.username?.trim()) {
+                backfill.username = local.username.trim().replace(/^@+/, "").toLowerCase();
+              }
+              if (!remote.bio && local.bio.trim()) {
+                backfill.bio = local.bio.trim();
+              }
+              if (!remote.avatarColor && localAvatar?.color) {
+                backfill.avatarColor = localAvatar.color;
+              }
+              if (Object.keys(backfill).length > 0) {
+                void fetch("/api/profile", {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(backfill),
+                }).catch(() => undefined);
+              }
+
               saveUserProfile(userKey, {
-                displayName: profJson.profile.displayName || local.displayName,
-                username: profJson.profile.username || local.username || "",
-                bio: profJson.profile.bio || local.bio,
+                displayName: remote.displayName || local.displayName,
+                username: remote.username || local.username || "",
+                bio: remote.bio || local.bio,
               });
-              if (profJson.profile.avatarColor) {
+              if (remote.avatarColor) {
                 saveUserAvatar(userKey, {
                   name: "Alan Turing",
                   variant: "doodles",
-                  color: profJson.profile.avatarColor,
+                  color: remote.avatarColor,
                 });
               }
             }

@@ -31,7 +31,7 @@ export default function ProfilePage() {
     setBio(stored.bio);
 
     if (session.mode === "privy" && session.walletAddress) {
-      fetch("/api/profile")
+      fetch("/api/profile", { cache: "no-store" })
         .then(async (res) => {
           if (!res.ok) return;
           const data = (await res.json().catch(() => ({}))) as {
@@ -78,7 +78,7 @@ export default function ProfilePage() {
           error?: string;
         };
         if (!res.ok || !data.ok) {
-          setError(data.error || "Could not save profile.");
+          setError(data.error ? `${data.error} (HTTP ${res.status})` : `Could not save profile (HTTP ${res.status}).`);
           return;
         }
       }
