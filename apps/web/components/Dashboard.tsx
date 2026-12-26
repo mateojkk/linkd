@@ -8,7 +8,6 @@ import { applyTheme, loadTheme, saveTheme } from "@/lib/theme";
 const NAV = [
   { href: "/app", label: "Overview", d: "M4 11l8-7 8 7v9H4z" },
   { href: "/app/links", label: "Links", d: "M10 14a4 4 0 006 0l3-3a4 4 0 00-6-6l-1 1M14 10a4 4 0 00-6 0l-3 3a4 4 0 006 6l1-1" },
-  { href: "/app/agents", label: "Agents", d: "M5 8h14v11H5zM12 4v4M9 13h.01M15 13h.01" },
   { href: "/app/activity", label: "Activity", d: "M3 12h4l3-7 4 14 3-7h4" },
   { href: "/app/profile", label: "Profile", d: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0" },
   { href: "/app/settings", label: "Settings", d: "M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4" },
